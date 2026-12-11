@@ -98,7 +98,9 @@ internal static class Log
                 var file = Path.Combine(Paths.DataDir, "service.log");
                 if (File.Exists(file) && new FileInfo(file).Length > 512 * 1024)
                     File.Move(file, file + ".old", overwrite: true);
-                File.AppendAllText(file, $"{DateTime.Now:yyyy/MM/dd HH:mm:ss}  {message}{Environment.NewLine}");
+                // Invariant culture: a "/" in a date format otherwise becomes the PC's own date separator.
+                var stamp = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                File.AppendAllText(file, $"{stamp}  {message}{Environment.NewLine}");
             }
         }
         catch { }
