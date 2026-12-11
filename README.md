@@ -34,6 +34,12 @@ These laptops do support the **Fan Diagnosis** test in MyASUS, which can run the
 
 ![Fixed speed](docs/fixed.png)
 
+## Settings
+
+The settings panel lets you keep FanPilot running in the tray when you close the window, start it with Windows, see the state of the background service, and repair or uninstall it.
+
+<p align="center"><img src="docs/settings.png" width="420" alt="Settings panel"></p>
+
 ## Requirements
 
 * An **ASUS laptop** where the **Fan Diagnosis** test in MyASUS works (TUF, ROG, VivoBook, ZenBook and others)
