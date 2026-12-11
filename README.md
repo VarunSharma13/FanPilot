@@ -1,0 +1,98 @@
+<p align="center">
+  <img src="Assets/logo.png" width="64" alt="FanPilot logo">
+</p>
+
+<h1 align="center">FanPilot</h1>
+
+<p align="center">Your own fan curve or fixed fan speed for ASUS laptops, even ones where Armoury Crate offers no manual fan control.</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>Download the installer</b></a>
+</p>
+
+![Fan curve](docs/curve.png)
+
+## Why
+
+Many ASUS laptops (for example the 2021 TUF Gaming F15) only offer the Silent, Performance and Turbo presets. Armoury Crate and other fan tools can't set fan speeds on them, because the firmware doesn't expose custom fan curves.
+
+These laptops do support the **Fan Diagnosis** test in MyASUS, which can run the fans at a set speed. FanPilot uses that same ASUS interface to give you real control.
+
+## Features
+
+* **Fan curve:** drag points on a temperature to speed graph. Both fans follow the hotter of the CPU and GPU. Quiet, Balanced and Cool presets are included.
+* **Fixed speed:** one speed for both fans, set with a slider or the minus and plus buttons.
+* **Changes apply instantly,** with no Apply button.
+* **Live readings:** CPU and GPU temperature, CPU power and each fan's RPM, with a 90 second history.
+* **Safe by default:**
+  * fan control starts **off** each time FanPilot opens
+  * closing FanPilot hands the fans back to the laptop's own control, within seconds even if it crashes
+  * the fans are never driven below 20%
+  * if the temperature sensors stop responding, the fans go back to ASUS control
+* Tray icon showing the CPU temperature, and an option to start with Windows.
+* Adapts to laptops with one, two or three fans, and to laptops without a dedicated GPU.
+
+![Fixed speed](docs/fixed.png)
+
+## Requirements
+
+* An **ASUS laptop** where the **Fan Diagnosis** test in MyASUS works (TUF, ROG, VivoBook, ZenBook and others)
+* **MyASUS** installed, with its **ASUS System Analysis** service running
+* Windows 10 (version 1809 or later) or Windows 11, 64 bit
+* Administrator rights for the one time install
+
+FanPilot doesn't work on laptops from other brands. It checks and tells you.
+
+## Install
+
+1. Download **FanPilot Setup** from the [latest release](../../releases/latest) and run it.
+2. Windows SmartScreen may say *"Windows protected your PC"* because the installer isn't code signed yet. Click **More info**, then **Run anyway**.
+3. Follow the wizard, then open **FanPilot** from the Start menu.
+4. Turn **Fan control** on and choose **Fan curve** or **Fixed speed**.
+
+To uninstall, go to **Settings**, **Apps**, **FanPilot**. Uninstalling hands the fans back to the laptop.
+
+<p align="center"><img src="docs/setup.png" width="560" alt="FanPilot Setup"></p>
+
+## How it works
+
+ASUS's fan interface only accepts commands from the SYSTEM account, so FanPilot has two parts:
+
+* **FanPilot service** runs as SYSTEM and is the only part that touches the fans. It loads `AsusWinIO64.dll` from the laptop's own MyASUS installation (after checking it's signed by ASUSTeK), reads temperatures and fan speeds, and sets the fan speed through the Fan Diagnosis test mode.
+* **FanPilot window** runs as you and provides the interface. It talks to the service over a local named pipe that only the signed in user can reach.
+
+The service only controls the fans while the window is open and fan control is switched on. Otherwise the laptop's firmware runs them as usual.
+
+FanPilot does **not** include any ASUS files.
+
+## Build from source
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download) and [Inno Setup 6.7 or later](https://jrsoftware.org/isinfo.php).
+
+```powershell
+.\Installer\build.ps1
+```
+
+This builds the app and packs it into `Release\FanPilot Setup <version>.exe`, the only file it leaves behind.
+
+```
+Core/        settings model and shared types
+Native/      ASUS library loader and signature check
+Service/     SYSTEM service: control loop, pipe server, service registration
+UI/          WPF window, curve editor, tray icon
+Installer/   Inno Setup script, wizard artwork, build script
+```
+
+## Disclaimer
+
+FanPilot is an independent project and is **not affiliated with or endorsed by ASUSTeK Computer Inc.** ASUS, TUF, ROG, MyASUS and Armoury Crate are trademarks of their owners.
+
+FanPilot drives your laptop's fans through an ASUS diagnostic interface. It has been tested on a TUF Gaming F15 (FX506HC), and other models may behave differently. Use it at your own risk and keep an eye on temperatures: a fixed low fan speed won't speed up when the laptop gets hot.
+
+## Author
+
+FanPilot is made by Varun Sharma.
+
+## License
+
+[MIT](LICENSE)

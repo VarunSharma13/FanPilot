@@ -1,0 +1,20 @@
+# Build output (Installer\build.ps1 recreates all of this)
+bin/
+obj/
+.build/
+publish/
+dist/
+Release/
+*.log
+
+# The installer is published as a GitHub Release, not committed
+*.exe
+
+# ASUS's library is never shipped; FanPilot uses the laptop's own MyASUS copy
+AsusWinIO64.dll
+
+# Editors
+.vs/
+.vscode/
+*.user
+*.suo
