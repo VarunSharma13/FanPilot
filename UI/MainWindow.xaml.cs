@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
@@ -80,7 +81,15 @@ public partial class MainWindow : Window
         SetControlsEnabled(false);
 
         SourceInitialized += (_, _) => StyleWindowFrame();
-        StateChanged += (_, _) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+        StateChanged += (_, _) =>
+        {
+            bool max = WindowState == WindowState.Maximized;
+            Root.Margin = max ? new Thickness(7) : new Thickness(0);
+            // Same button for both, like other Windows apps: maximize, or restore when maximized.
+            MaximizeButton.Content = max ? "" : "";
+            MaximizeButton.ToolTip = max ? "Restore" : "Maximize";
+            AutomationProperties.SetName(MaximizeButton, max ? "Restore" : "Maximize");
+        };
 
         poll.Start();
         _ = Refresh();
@@ -635,6 +644,9 @@ public partial class MainWindow : Window
     }
 
     void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    void Maximize_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
     void Close_Click(object sender, RoutedEventArgs e) => Close();
 
