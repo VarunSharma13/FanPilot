@@ -76,6 +76,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#AppExe}"; Parameters: "--install"; StatusMsg: "Setting up the fan control service…"; \
   Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Description: "Open FanPilot now"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; An update started from FanPilot runs Setup quietly with /RELAUNCH=1: open the new version when it's done.
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [UninstallDelete]
 ; Settings and the service log.
@@ -89,6 +91,11 @@ begin
   Result := False;
   if RegQueryStringValue(HKLM, 'HARDWARE\DESCRIPTION\System\BIOS', 'SystemManufacturer', Maker) then
     Result := Pos('ASUS', Uppercase(Maker)) > 0;
+end;
+
+function RelaunchAfterUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;
 
 function HasMyAsus(): Boolean;

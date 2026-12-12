@@ -14,12 +14,12 @@
     <AssemblyName>FanPilot</AssemblyName>
     <RootNamespace>FanPilot</RootNamespace>
     <ApplicationIcon>Assets\fanpilot.ico</ApplicationIcon>
-    <Version>2.2.1</Version>
+    <Version>2.2.2</Version>
     <Product>FanPilot</Product>
     <Authors>Varun Sharma</Authors>
     <Company>Varun Sharma</Company>
-    <Copyright>Copyright © 2026 Varun Sharma</Copyright>
-    <!-- Keep the product version a plain "2.2.1" (the SDK would otherwise append the git commit ID). -->
+    <Copyright>Copyright Ã‚Â© 2026 Varun Sharma</Copyright>
+    <!-- Keep the product version a plain "2.2.2" (the SDK would otherwise append the git commit ID). -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>Fan control for ASUS laptops</Description>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

@@ -18,7 +18,7 @@ namespace FanPilot.UI;
 
 public partial class MainWindow : Window
 {
-    enum BannerAction { None, Repair, GetMyAsus }
+    enum BannerAction { None, Repair, GetMyAsus, Update }
 
     StatCard? cpuCard, gpuCard;
     readonly List<StatCard> fanCards = new();
@@ -38,6 +38,12 @@ public partial class MainWindow : Window
     bool polling, exiting, trayHintShown;
     bool opened;            // the service has had this launch's "open" message
     BannerAction bannerAction;
+
+    // Updates: checked at launch and once a day while FanPilot runs.
+    readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(24) };
+    UpdateInfo? update;
+    bool updateDismissed;   // "Later" hides the banner until the next check finds something or Check now is used
+    bool updating;          // downloading or starting the installer
 
     static readonly Brush CoolBrush = Res("Cool"), WarmBrush = Res("Accent"), HotBrush = Res("Hot"), TextBrush = Res("Text"), FaintBrush = Res("Faint");
 
@@ -78,6 +84,18 @@ public partial class MainWindow : Window
 
         poll.Start();
         _ = Refresh();
+
+        UpdateText.Text = $"Version {AppInfo.Version}";
+        updateTimer.Tick += async (_, _) => await CheckForUpdates(manual: false);
+        updateTimer.Start();
+        _ = FirstUpdateCheck();
+    }
+
+    async Task FirstUpdateCheck()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3));   // let the window and the service connection settle first
+        await Task.Run(Updater.CleanUp);
+        await CheckForUpdates(manual: false);
     }
 
     // ───────────── status ─────────────
@@ -159,7 +177,7 @@ public partial class MainWindow : Window
                       (Installer.IsInstalledCopy ? "Repair brings them in line." : "Open FanPilot from the Start menu instead."),
                 Installer.IsInstalledCopy ? "Repair" : null, Installer.IsInstalledCopy ? BannerAction.Repair : BannerAction.None, warn: true);
         else
-            Banner.Visibility = Visibility.Collapsed;
+            ShowUpdateOrHideBanner();
 
         ServiceInfo.Text = (st.Ok ? "Running" : "Problem") + $" · version {st.Version}" + (st.Library != null ? $" · ASUS library {st.Library}" : "");
         ServiceDot.Fill = st.Ok ? CoolBrush : HotBrush;
@@ -258,15 +276,18 @@ public partial class MainWindow : Window
         StatusText.Text = text;
     }
 
-    void SetBanner(string text, string? button, BannerAction action, bool warn)
+    /// <summary>warn: amber; neither warn nor info: red; info (a new version): green with a download icon.</summary>
+    void SetBanner(string text, string? button, BannerAction action, bool warn, bool info = false)
     {
         bannerAction = action;
         BannerText.Text = text;
         BannerButton.Visibility = button == null ? Visibility.Collapsed : Visibility.Visible;
         if (button != null) BannerButton.Content = button;
-        Banner.Background = new SolidColorBrush(warn ? Color.FromRgb(0x24, 0x1D, 0x10) : Color.FromRgb(0x2A, 0x14, 0x15));
-        Banner.BorderBrush = new SolidColorBrush(warn ? Color.FromRgb(0x4A, 0x3B, 0x19) : Color.FromRgb(0x5A, 0x24, 0x26));
-        BannerIcon.Foreground = warn ? WarmBrush : HotBrush;
+        BannerLater.Visibility = action == BannerAction.Update ? Visibility.Visible : Visibility.Collapsed;
+        Banner.Background = new SolidColorBrush(info ? Color.FromRgb(0x10, 0x24, 0x1F) : warn ? Color.FromRgb(0x24, 0x1D, 0x10) : Color.FromRgb(0x2A, 0x14, 0x15));
+        Banner.BorderBrush = new SolidColorBrush(info ? Color.FromRgb(0x1D, 0x4A, 0x3E) : warn ? Color.FromRgb(0x4A, 0x3B, 0x19) : Color.FromRgb(0x5A, 0x24, 0x26));
+        BannerIcon.Foreground = info ? CoolBrush : warn ? WarmBrush : HotBrush;
+        BannerIcon.Text = info ? "" : "";   // Download, Warning
         Banner.Visibility = Visibility.Visible;
     }
 
@@ -404,6 +425,101 @@ public partial class MainWindow : Window
 
     // ───────────── settings menu / service ─────────────
 
+    // ───────────── updates ─────────────
+
+    /// <summary>Asks GitHub for a newer release. Automatic checks stay quiet when offline; Check now says so.</summary>
+    async Task CheckForUpdates(bool manual)
+    {
+        if (updating) return;
+        try
+        {
+            var found = await Updater.CheckAsync();
+            // A version not seen before shows the banner again, even after "Later".
+            bool isNew = found != null && found.Version != update?.Version;
+            if (manual || isNew) updateDismissed = false;
+            // Running in the tray, the banner isn't seen: say it once from the tray icon.
+            if (isNew && !manual && !IsVisible)
+                tray.ShowHint($"FanPilot {found!.Version} is available", "Open FanPilot to update.");
+            update = found;
+            UpdateText.Text = update == null
+                ? $"Version {AppInfo.Version}. You're up to date."
+                : $"Version {update.Version} is available. You have {AppInfo.Version}.";
+            UpdateButton.Content = update == null ? "Check now" : "Update";
+        }
+        catch (Exception)
+        {
+            if (manual) UpdateText.Text = $"Version {AppInfo.Version}. Couldn't reach GitHub; check your internet connection.";
+        }
+        if (Banner.Visibility != Visibility.Visible || bannerAction == BannerAction.Update) ShowUpdateOrHideBanner();
+    }
+
+    /// <summary>Called whenever nothing is wrong: shows the update banner if there is one, otherwise hides the banner.</summary>
+    void ShowUpdateOrHideBanner()
+    {
+        if (updating) return;   // keep the download progress on screen
+        if (update != null && !updateDismissed)
+            SetBanner($"FanPilot {update.Version} is available. You have {AppInfo.Version}.", "Update", BannerAction.Update, warn: false, info: true);
+        else
+            Banner.Visibility = Visibility.Collapsed;
+    }
+
+    void BannerLater_Click(object sender, RoutedEventArgs e)
+    {
+        updateDismissed = true;
+        Banner.Visibility = Visibility.Collapsed;
+    }
+
+    async void UpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (update != null)
+        {
+            SettingsPopup.IsOpen = false;
+            await InstallUpdate();
+            return;
+        }
+        UpdateButton.IsEnabled = false;
+        UpdateText.Text = "Checking…";
+        await CheckForUpdates(manual: true);
+        UpdateButton.IsEnabled = true;
+    }
+
+    /// <summary>Downloads the new installer, checks it against GitHub, and runs it. Setup closes FanPilot, upgrades it and opens it again.</summary>
+    async Task InstallUpdate()
+    {
+        if (update == null || updating) return;
+        if (update.DownloadUrl == null)
+        {
+            Updater.OpenPage(update.PageUrl);
+            return;
+        }
+        updating = true;
+        SetBanner($"Downloading FanPilot {update.Version}…", "Downloading", BannerAction.Update, warn: false, info: true);
+        BannerButton.IsEnabled = BannerLater.IsEnabled = UpdateButton.IsEnabled = false;
+        try
+        {
+            var file = await Updater.DownloadAsync(update, new Progress<int>(p => BannerButton.Content = $"{p}%"));
+            BannerText.Text = $"Installing FanPilot {update.Version}. Allow the Windows prompt; FanPilot reopens when it's done.";
+            BannerButton.Content = "Installing…";
+            Updater.RunSetup(file);
+            ExitApp();   // hands the fans back; Setup replaces FanPilot and opens the new version
+            return;
+        }
+        catch (Win32Exception)
+        {
+            // The Windows admin prompt was declined: nothing changed.
+        }
+        catch (Exception ex)
+        {
+            var answer = MessageBox.Show(this,
+                $"The update couldn't be downloaded ({ex.Message}). Open the download page instead?",
+                "FanPilot", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer == MessageBoxResult.Yes) Updater.OpenPage(update.PageUrl);
+        }
+        updating = false;
+        BannerButton.IsEnabled = BannerLater.IsEnabled = UpdateButton.IsEnabled = true;
+        ShowUpdateOrHideBanner();
+    }
+
     DateTime settingsClosedAt;
 
     void Settings_Click(object sender, RoutedEventArgs e)
@@ -425,6 +541,11 @@ public partial class MainWindow : Window
     async void BannerButton_Click(object sender, RoutedEventArgs e)
     {
         if (bannerAction == BannerAction.None) return;
+        if (bannerAction == BannerAction.Update)
+        {
+            await InstallUpdate();
+            return;
+        }
         if (bannerAction == BannerAction.GetMyAsus)
         {
             try { Process.Start(new ProcessStartInfo("ms-windows-store://pdp/?ProductId=9N7R5S6B0ZZH") { UseShellExecute = true }); }

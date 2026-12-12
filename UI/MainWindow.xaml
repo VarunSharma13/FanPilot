@@ -82,6 +82,20 @@
                                       Click="Startup_Click" AutomationProperties.Name="Start with Windows"/>
                         </Grid>
 
+                        <!-- Updates -->
+                        <Grid Margin="20,16,20,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,16,0">
+                                <TextBlock Text="Updates" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="UpdateText" Style="{StaticResource Caption}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button x:Name="UpdateButton" Grid.Column="1" Style="{StaticResource OutlineButton}" Content="Check now" Padding="12,5"
+                                    VerticalAlignment="Top" Click="UpdateButton_Click"/>
+                        </Grid>
+
                         <Border Height="1" Background="{StaticResource Surface3}" Margin="0,18,0,0"/>
 
                         <!-- Service -->
@@ -105,12 +119,14 @@
             </Popup>
         </Grid>
 
-        <!-- Banner: service missing, stopped, outdated or failing -->
+        <!-- Banner: service missing, stopped, outdated or failing, or a new version available -->
         <Border x:Name="Banner" Grid.Row="1" Margin="20,0,20,10" CornerRadius="10" Padding="16,11" BorderThickness="1" Visibility="Collapsed"
                 Background="#241D10" BorderBrush="#4A3B19">
             <DockPanel>
-                <Button x:Name="BannerButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Padding="14,6" Margin="16,0,0,0"
+                <Button x:Name="BannerButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Padding="14,6" Margin="8,0,0,0"
                         Content="Repair" Click="BannerButton_Click" VerticalAlignment="Center"/>
+                <Button x:Name="BannerLater" DockPanel.Dock="Right" Style="{StaticResource OutlineButton}" Padding="12,6" Margin="16,0,0,0"
+                        Content="Later" Click="BannerLater_Click" VerticalAlignment="Center" Visibility="Collapsed"/>
                 <TextBlock x:Name="BannerIcon" DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE7BA;" FontSize="15"
                            Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,12,0"/>
                 <TextBlock x:Name="BannerText" TextWrapping="Wrap" VerticalAlignment="Center" LineHeight="19"/>

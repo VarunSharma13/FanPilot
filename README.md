@@ -30,13 +30,14 @@ These laptops do support the **Fan Diagnosis** test in MyASUS, which can run the
   * the fans are never driven below 20%
   * if the temperature sensors stop responding, the fans go back to ASUS control
 * Tray icon showing the CPU temperature, and an option to start with Windows.
+* **Updates:** FanPilot checks for a new version when it opens and once a day, and installs it with one click.
 * Adapts to laptops with one, two or three fans, and to laptops without a dedicated GPU.
 
 ![Fixed speed](docs/fixed.png)
 
 ## Settings
 
-The settings panel lets you keep FanPilot running in the tray when you close the window, start it with Windows, see the state of the background service, and repair or uninstall it.
+The settings panel lets you keep FanPilot running in the tray when you close the window, start it with Windows, check for updates, see the state of the background service, and repair or uninstall it.
 
 <p align="center"><img src="docs/settings.png" width="420" alt="Settings panel"></p>
 
@@ -68,6 +69,8 @@ ASUS's fan interface only accepts commands from the SYSTEM account, so FanPilot 
 * **FanPilot window** runs as you and provides the interface. It talks to the service over a local named pipe that only the signed in user can reach.
 
 The service only controls the fans while the window is open and fan control is switched on. Otherwise the laptop's firmware runs them as usual.
+
+To check for updates, the window asks GitHub for FanPilot's latest release. The request sends nothing about you or your laptop. An update is downloaded from this repository's releases and checked against GitHub's SHA256 checksum before it runs.
 
 FanPilot does **not** include any ASUS files.
 
