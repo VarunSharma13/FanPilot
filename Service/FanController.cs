@@ -8,7 +8,7 @@ using FanPilot.Core;
 namespace FanPilot.Service;
 
 /// <summary>
-/// The control loop. Runs once a second (or at once when a setting changes) on its own thread
+/// The control loop. Runs once a second while the app is open (or at once when a setting changes) on its own thread
 /// and is the only code that touches the fans.
 /// The fans follow FanPilot only while the app is open: it checks in every second, and when it exits,
 /// or stops checking in, the fans go back to the laptop's own control.
@@ -17,6 +17,7 @@ namespace FanPilot.Service;
 internal sealed class FanController
 {
     const int TickMs = 1000;
+    const int IdleCheckMs = 30000;
     const int ReassertSeconds = 10;
     const int RampDownPerTick = 3;
     const int SensorFailTicks = 5;
@@ -90,8 +91,33 @@ internal sealed class FanController
             Log.Write($"Fan controller ready, {hw.FanCount} fans, library {hw.LibraryInfo}");
             applied = new int?[hw.FanCount];
 
+            // If an earlier run ended without handing the fans back (a crash, a forced kill), the fans would
+            // still be held at its last speed. Hand every fan back once, whatever this run thinks it holds.
+            ReleaseAll();
+            Log.Write("Fans handed back to firmware at start");
+
+            bool idle = false;
             while (true)
             {
+                if (!AppActive && applied.All(a => a == null))
+                {
+                    // The app is closed and the laptop runs its own fan control: nothing needs the readings,
+                    // so the slow library calls stop until the app checks in again (its request wakes this at once).
+                    if (!idle)
+                    {
+                        idle = true;
+                        Publish();
+                        Log.Write("App closed: sensor reads paused");
+                    }
+                    SaveIfDue(force: false);
+                    bool savePending;
+                    lock (gate) savePending = saveDue;
+                    // A change made just before the app closed still gets written within SaveDelaySeconds.
+                    if (Sleep(savePending ? TickMs : IdleCheckMs)) break;
+                    continue;
+                }
+                idle = false;
+
                 try { Tick(); }
                 catch (Exception ex)
                 {
