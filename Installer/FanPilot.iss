@@ -71,6 +71,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; \
   ValueData: """{app}\{#AppExe}"" --tray"; Tasks: startup; Flags: uninsdeletevalue
+; Start with Windows can also be switched on in FanPilot's settings: remove it on uninstall either way.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#AppName}"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--install"; StatusMsg: "Setting up the fan control service…"; \
@@ -82,6 +84,8 @@ Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAft
 [UninstallDelete]
 ; Settings and the service log.
 Type: filesandordirs; Name: "{commonappdata}\{#AppName}"
+; Window preferences (keep in tray) of the user who uninstalls.
+Type: filesandordirs; Name: "{userappdata}\{#AppName}"
 
 [Code]
 function IsAsusLaptop(): Boolean;

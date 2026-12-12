@@ -41,6 +41,16 @@ The settings panel lets you keep FanPilot running in the tray when you close the
 
 <p align="center"><img src="docs/settings.png" width="420" alt="Settings panel"></p>
 
+## Safety and privacy
+
+* **No drivers.** FanPilot doesn't install any driver. It uses the fan library MyASUS already put on your laptop, and only after checking it's signed by ASUSTeK.
+* **The fans always fall back to ASUS.** If you close FanPilot, it crashes, or the temperature sensors stop responding, the laptop takes the fans back. Even if the background service itself crashes, it hands the fans back when Windows restarts it.
+* **Never below 20%.** FanPilot never runs the fans slower than that, and your laptop's own overheating protection stays active whatever the fan speed.
+* **No telemetry.** FanPilot doesn't collect or send anything about you or your laptop. Its only internet request is the update check, which asks GitHub for the latest release.
+* **Runs with your rights.** The window runs as you, without admin rights. Only the small background service runs as SYSTEM, and only the person signed in at the laptop can talk to it.
+* **Nothing hidden.** All the code is in this repository, under the MIT license.
+* **Clean uninstall.** Uninstalling hands the fans back, removes the service, and deletes FanPilot's files, settings, log and its Start with Windows entry.
+
 ## Requirements
 
 * An **ASUS laptop** where the **Fan Diagnosis** test in MyASUS works (TUF, ROG, VivoBook, ZenBook and others)
