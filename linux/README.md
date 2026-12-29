@@ -5,7 +5,7 @@ Custom fan curves and fixed fan speed control for ASUS laptops on Linux — **no
 Includes:
 
 - **`fanpilotd`** — root systemd daemon speaking the ASUS HealthyTable EC protocol over `/dev/port` (`0x25C`/`0x25D`) and exposing a Unix domain socket (`/run/fanpilot/fanpilot.sock`).
-- **`fanpilot-gui`** — sleek dark Qt6 (`PySide6` or `PyQt6`) GUI + live CPU temperature system tray icon (**runs unprivileged as your user**).
+- **`fanpilot-gui`** — dark Qt6 (`PySide6` or `PyQt6`) GUI with live CPU/GPU/fan sparklines, glowing active toggles, dynamic system tray icon, and autostart toggle (**runs unprivileged as your user**).
 - **`fanpilot`** — standalone zero-dependency CLI (`status`, `auto`, `fixed`, `curve`).
 - **`install.sh` / `uninstall.sh`** — one-command setup and clean removal.
 
@@ -18,7 +18,7 @@ sudo ./install.sh
 
 The installer:
 
-1. Installs `PyQt6` automatically if missing (`pacman` / `apt` / `dnf`).
+1. Checks for `PySide6` or `PyQt6` and installs one automatically if missing (`pacman` / `apt` / `dnf`).
 2. Runs a **read-only EC compatibility check** before touching systemd — aborts safely if your laptop isn't compatible.
 3. Installs `/opt/fanpilot`, `fanpilotd.service`, `/usr/local/bin/fanpilot`, `/usr/local/bin/fanpilot-gui`, and the app menu launcher.
 4. Starts `fanpilotd` (with fan control **OFF** by default).
@@ -66,14 +66,22 @@ On Windows, FanPilot calls ASUS's `HealthyTable_*` exports in `AsusWinIO64.dll`.
 | `0xDD` | `0x02 0x33 0x00` / `0x02 0x34 0x00` | Fan RPM low/high byte (`(hi << 8) \| lo`)                 |
 | `0xDD` | `0x02/0x82 0x35 <0..255>`             | Fan PWM duty                                               |
 
+## Features
+
+- **Fan curve & presets:** interactive draggable curve editor with `Quiet`, `Balanced`, `Cool` presets (plus `0 dB` when Fan Stop is enabled).
+- **Fixed speed:** slider with `-`/`+` buttons and quick-set pills (`20%`, `40%`, `60%`, `80%`, `100% Max`, plus `0% Stop` when Fan Stop is enabled).
+- **Independent per-fan control:** uncheck **Link fans** to give each fan its own curve, fixed speed, and temperature sensor (`CPU`, `GPU`, or `Max (CPU/GPU)`). UI adapts dynamically to 1, 2, or 3+ fan laptops.
+- **Optional Fan Stop (0%):** disabled by default. Enabling **Enable Fan Stop (0%)** unlocks `0%` on the slider/curve, the `0 dB` preset, and tray actions. A **65°C safety cutoff** (with 5°C hysteresis) automatically restores EC auto control if temps climb; it can be manually disabled with an on-screen warning.
+- **System tray & autostart:** live CPU temperature tray icon, quick preset/max/stop actions, **Keep in tray**, and **Start at login** (`~/.config/autostart/fanpilot.desktop`).
+
 ## Safety
 
 - Validates `HealthyTable` version and fan count **before** any write.
 - Fan control starts **OFF** every time `fanpilotd` or `fanpilot-gui` starts.
-- Never sets fan speed below **20%**.
+- Never sets fan speed below **20%** unless **Enable Fan Stop (0%)** is explicitly turned on (with the **65°C safety cutoff** enabled by default).
 - **Heartbeat lease:** if the GUI closes, crashes, or hangs for >6 seconds, `fanpilotd` automatically hands fan control back to the EC firmware curve.
 - Restores automatic EC control on repeated sensor failures, `SIGINT`, `SIGTERM`, and daemon shutdown.
 
 ## Confirmed Hardware
 
-- **ASUS TUF Gaming F17 (`FX706HCB`, BIOS `FX706HCB.316`, CachyOS Linux `7.4.0-6-cachyos-bore`)** — HealthyTable v5, 2 fans; verified 2890 RPM (40% auto) → 5689 / 5734 RPM (100% manual) and clean restore to auto mode.
+- **ASUS TUF Gaming F17 (`FX706HCB`, BIOS `FX706HCB.316`, CachyOS Linux `7.4.0-6-cachyos-bore`)** — HealthyTable v5, 2 fans; verified ~2890 RPM (40% auto) → ~5900 RPM (100% manual), `0 RPM` Fan Stop, independent per-fan control, and clean restore to auto mode.
