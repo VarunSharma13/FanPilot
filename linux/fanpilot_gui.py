@@ -37,6 +37,7 @@ try:
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
+        QComboBox,
         QFrame,
         QHBoxLayout,
         QLabel,
@@ -66,6 +67,7 @@ except ImportError:
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
+        QComboBox,
         QFrame,
         QHBoxLayout,
         QLabel,
@@ -131,11 +133,42 @@ def set_autostart_enabled(enabled: bool) -> None:
                 pass
 
 
+def fan_label(idx: int, total: int) -> str:
+    if total == 1:
+        return "System Fan"
+    if idx == 0:
+        return "CPU Fan"
+    if idx == 1:
+        return "GPU Fan"
+    if idx == 2:
+        return "Mid Fan"
+    return f"Fan {idx + 1}"
+
+
+def default_sensor_for_fan(idx: int) -> str:
+    if idx == 0:
+        return "cpu"
+    if idx == 1:
+        return "gpu"
+    return "max"
+
+
+def make_default_fan_config(idx: int) -> Dict:
+    return {
+        "mode": "curve",
+        "fixed_duty": 60,
+        "sensor": default_sensor_for_fan(idx),
+        "curve": [dict(p) for p in PRESETS["Balanced"]],
+    }
+
+
 def load_settings() -> Dict:
     defaults = {
+        "link_fans": True,
         "mode": "curve",
         "curve": [dict(p) for p in PRESETS["Balanced"]],
         "fixed_duty": 60,
+        "fan_configs": [make_default_fan_config(0), make_default_fan_config(1)],
         "keep_in_tray": True,
         "allow_fan_stop": False,
         "fan_stop_safety": True,
@@ -532,6 +565,10 @@ class FanPilotWindow(QMainWindow):
         self.enabled = False  # Safe default: starts OFF on launch
         self.quitting = False
         self.last_status: Optional[Dict] = None
+        self.fan_count = 2
+        self.selected_fan = 0
+        self.fan_tab_btns: List[QPushButton] = []
+        self.fan_cards: List[StatCard] = []
 
         self.setWindowTitle("FanPilot")
         self.setMinimumSize(760, 620)
@@ -593,17 +630,16 @@ class FanPilotWindow(QMainWindow):
         hdr.addWidget(self.toggle_btn)
         root.addLayout(hdr)
 
-        # Stat cards row
-        cards = QHBoxLayout()
-        cards.setSpacing(10)
+        # Stat cards row (fan cards adapt dynamically to 1/2/3+ fans)
+        self.cards_row = QHBoxLayout()
+        self.cards_row.setSpacing(10)
         self.card_cpu = StatCard("CPU Temp", "#38bdf8", "°C", 30, 100)
         self.card_gpu = StatCard("GPU Temp", "#a78bfa", "°C", 30, 100)
         self.card_pwr = StatCard("CPU Power", "#f59e0b", "W", 0, 100)
-        self.card_f0 = StatCard("CPU Fan", "#34d399", "RPM", 0, 6500)
-        self.card_f1 = StatCard("GPU Fan", "#34d399", "RPM", 0, 6500)
-        for c in (self.card_cpu, self.card_gpu, self.card_pwr, self.card_f0, self.card_f1):
-            cards.addWidget(c)
-        root.addLayout(cards)
+        for c in (self.card_cpu, self.card_gpu, self.card_pwr):
+            self.cards_row.addWidget(c)
+        self._rebuild_fan_cards(self.fan_count)
+        root.addLayout(self.cards_row)
 
         # Mode switch bar
         mode_bar = QHBoxLayout()
@@ -612,12 +648,27 @@ class FanPilotWindow(QMainWindow):
         for b in (self.btn_mode_curve, self.btn_mode_fixed):
             b.setCheckable(True)
             b.setObjectName("ModeTab")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mode_curve.clicked.connect(lambda: self._set_mode("curve"))
         self.btn_mode_fixed.clicked.connect(lambda: self._set_mode("fixed"))
         mode_bar.addWidget(self.btn_mode_curve)
         mode_bar.addWidget(self.btn_mode_fixed)
         mode_bar.addStretch()
+
+        self.link_fans_chk = QCheckBox("Link fans")
+        self.link_fans_chk.setToolTip("When unchecked, configure each fan's curve, speed, and temperature sensor independently")
+        self.link_fans_chk.setChecked(bool(self.cfg.get("link_fans", True)))
+        self.link_fans_chk.stateChanged.connect(self._on_link_fans_chk)
+        mode_bar.addWidget(self.link_fans_chk)
         root.addLayout(mode_bar)
+
+        # Independent fan sub-tab bar (shown only when link_fans is OFF and fan_count > 1)
+        self.fan_tab_bar = QWidget()
+        self.fan_tab_lay = QHBoxLayout(self.fan_tab_bar)
+        self.fan_tab_lay.setContentsMargins(0, 0, 0, 0)
+        self.fan_tab_lay.setSpacing(8)
+        self._rebuild_fan_tabs(self.fan_count)
+        root.addWidget(self.fan_tab_bar)
 
         # Panel stack
         panel = QFrame()
@@ -647,6 +698,17 @@ class FanPilotWindow(QMainWindow):
             pb.clicked.connect(lambda _checked=False, n=name: self._apply_preset(n))
             preset_row.addWidget(pb)
         preset_row.addStretch()
+
+        self.sensor_lbl = QLabel("Sensor:")
+        self.sensor_combo = QComboBox()
+        self.sensor_combo.addItem("CPU", "cpu")
+        self.sensor_combo.addItem("GPU", "gpu")
+        self.sensor_combo.addItem("Max (CPU/GPU)", "max")
+        self.sensor_combo.setObjectName("SensorCombo")
+        self.sensor_combo.currentIndexChanged.connect(self._on_sensor_changed)
+        preset_row.addWidget(self.sensor_lbl)
+        preset_row.addWidget(self.sensor_combo)
+
         self.curve_hint = QLabel("Drag points to customize • Minimum 20%")
         self.curve_hint.setObjectName("MutedText")
         preset_row.addWidget(self.curve_hint)
@@ -758,7 +820,7 @@ class FanPilotWindow(QMainWindow):
         ftr.addStretch()
         root.addLayout(ftr)
 
-        self._set_mode(self.cfg.get("mode", "curve"), push=False)
+        self._load_active_target_ui()
 
     def _apply_style(self) -> None:
         self.setStyleSheet("""
@@ -828,6 +890,21 @@ class FanPilotWindow(QMainWindow):
                 background-color: #162036;
                 border-color: #38bdf8;
                 color: #f8fafc;
+            }
+            #SensorCombo {
+                background-color: #162036;
+                border: 1px solid #2b3a55;
+                border-radius: 7px;
+                padding: 4px 10px;
+                font-size: 12px;
+                color: #e2e8f0;
+                min-width: 112px;
+            }
+            #SensorCombo QAbstractItemView {
+                background-color: #0f172a;
+                border: 1px solid #334155;
+                selection-background-color: #0284c7;
+                color: #e2e8f0;
             }
             #PresetBtn {
                 background-color: #162036;
@@ -934,6 +1011,106 @@ class FanPilotWindow(QMainWindow):
             else:
                 self._show_window()
 
+    def _ensure_fan_configs(self, count: int) -> None:
+        fcs = self.cfg.setdefault("fan_configs", [])
+        while len(fcs) < count:
+            fcs.append(make_default_fan_config(len(fcs)))
+        if len(fcs) > count:
+            self.cfg["fan_configs"] = fcs[:count]
+
+    def _rebuild_fan_cards(self, count: int) -> None:
+        for c in self.fan_cards:
+            self.cards_row.removeWidget(c)
+            c.deleteLater()
+        self.fan_cards = []
+        for i in range(max(1, count)):
+            card = StatCard(fan_label(i, count), "#34d399", "RPM", 0, 6500)
+            self.fan_cards.append(card)
+            self.cards_row.addWidget(card)
+
+    def _rebuild_fan_tabs(self, count: int) -> None:
+        while self.fan_tab_lay.count():
+            item = self.fan_tab_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.fan_tab_btns = []
+        for i in range(max(1, count)):
+            b = QPushButton(fan_label(i, count))
+            b.setCheckable(True)
+            b.setObjectName("ModeTab")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, idx=i: self._select_fan(idx))
+            self.fan_tab_btns.append(b)
+            self.fan_tab_lay.addWidget(b)
+        self.fan_tab_lay.addStretch()
+        if self.selected_fan >= len(self.fan_tab_btns):
+            self.selected_fan = 0
+        if self.fan_tab_btns:
+            self.fan_tab_btns[self.selected_fan].setChecked(True)
+
+    def _is_linked(self) -> bool:
+        return bool(self.cfg.get("link_fans", True)) or self.fan_count <= 1
+
+    def _active_target(self) -> Dict:
+        if self._is_linked():
+            return self.cfg
+        self._ensure_fan_configs(self.fan_count)
+        return self.cfg["fan_configs"][self.selected_fan]
+
+    def _load_active_target_ui(self) -> None:
+        linked = self._is_linked()
+        self.link_fans_chk.setVisible(self.fan_count > 1)
+        self.fan_tab_bar.setVisible((not linked) and self.fan_count > 1)
+        self.sensor_lbl.setVisible(not linked)
+        self.sensor_combo.setVisible(not linked)
+
+        for i, b in enumerate(self.fan_tab_btns):
+            b.setChecked(i == self.selected_fan)
+
+        tgt = self._active_target()
+        mode = "fixed" if tgt.get("mode") == "fixed" else "curve"
+        self.btn_mode_curve.setChecked(mode == "curve")
+        self.btn_mode_fixed.setChecked(mode == "fixed")
+        self.stack.setCurrentIndex(1 if mode == "fixed" else 0)
+
+        self.editor.set_points(tgt["curve"])
+        min_d = 0 if self.cfg.get("allow_fan_stop", False) else MIN_DUTY
+        val = max(min_d, int(tgt.get("fixed_duty", 60)))
+        self.slider.blockSignals(True)
+        self.slider.setRange(min_d, 100)
+        self.slider.setValue(val)
+        self.slider.blockSignals(False)
+        self.fixed_lbl.setText(f"{val}%")
+        self._update_fixed_note()
+
+        if not linked:
+            sensor = tgt.get("sensor", default_sensor_for_fan(self.selected_fan))
+            idx = self.sensor_combo.findData(sensor)
+            if idx >= 0:
+                self.sensor_combo.blockSignals(True)
+                self.sensor_combo.setCurrentIndex(idx)
+                self.sensor_combo.blockSignals(False)
+
+    def _select_fan(self, idx: int) -> None:
+        self.selected_fan = max(0, min(self.fan_count - 1, idx))
+        self._load_active_target_ui()
+
+    def _on_link_fans_chk(self) -> None:
+        self.cfg["link_fans"] = self.link_fans_chk.isChecked()
+        self._ensure_fan_configs(self.fan_count)
+        save_settings(self.cfg)
+        self._load_active_target_ui()
+        self._push_config()
+
+    def _on_sensor_changed(self) -> None:
+        if self._is_linked():
+            return
+        tgt = self._active_target()
+        tgt["sensor"] = self.sensor_combo.currentData() or "max"
+        save_settings(self.cfg)
+        self._push_config()
+
     def _apply_fan_stop_ui(self) -> None:
         allow = bool(self.cfg.get("allow_fan_stop", False))
         safety = bool(self.cfg.get("fan_stop_safety", True))
@@ -962,8 +1139,11 @@ class FanPilotWindow(QMainWindow):
                 self.fixed_note.setText("0% Fan Stop active. Safety cutoff hands fans back to EC auto at ≥65°C.")
             else:
                 self.fixed_note.setText("⚠ 0% Fan Stop with safety cutoff DISABLED — fans stay stopped at all temps.")
+        elif self._is_linked():
+            self.fixed_note.setText("Sets all fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
         else:
-            self.fixed_note.setText("Sets both fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
+            name = fan_label(self.selected_fan, self.fan_count)
+            self.fixed_note.setText(f"Sets {name} to a constant speed independently.")
 
     def _on_fan_stop_chk(self) -> None:
         allow = self.fan_stop_chk.isChecked()
@@ -977,8 +1157,13 @@ class FanPilotWindow(QMainWindow):
             self.cfg["curve"] = [
                 {"temp": p["temp"], "duty": max(MIN_DUTY, p["duty"])} for p in self.cfg["curve"]
             ]
+            self._ensure_fan_configs(self.fan_count)
+            for fc in self.cfg["fan_configs"]:
+                fc["fixed_duty"] = max(MIN_DUTY, int(fc["fixed_duty"]))
+                fc["curve"] = [{"temp": p["temp"], "duty": max(MIN_DUTY, p["duty"])} for p in fc["curve"]]
         save_settings(self.cfg)
         self._apply_fan_stop_ui()
+        self._load_active_target_ui()
         self._push_config()
 
     def _on_disable_cutoff_chk(self) -> None:
@@ -1030,7 +1215,8 @@ class FanPilotWindow(QMainWindow):
 
     def _set_mode(self, mode: str, push: bool = True) -> None:
         mode = "fixed" if mode == "fixed" else "curve"
-        self.cfg["mode"] = mode
+        tgt = self._active_target()
+        tgt["mode"] = mode
         self.btn_mode_curve.setChecked(mode == "curve")
         self.btn_mode_fixed.setChecked(mode == "fixed")
         self.stack.setCurrentIndex(1 if mode == "fixed" else 0)
@@ -1040,33 +1226,39 @@ class FanPilotWindow(QMainWindow):
 
     def _apply_preset(self, name: str) -> None:
         pts = [dict(p) for p in PRESETS[name]]
-        self.cfg["curve"] = pts
+        tgt = self._active_target()
+        tgt["curve"] = pts
         self.editor.set_points(pts)
         self._set_mode("curve", push=False)
         save_settings(self.cfg)
         self._push_config()
 
     def _on_curve_changed(self, pts: List[Dict[str, int]]) -> None:
-        self.cfg["curve"] = pts
+        tgt = self._active_target()
+        tgt["curve"] = pts
         save_settings(self.cfg)
-        if self.enabled and self.cfg["mode"] == "curve":
+        if self.enabled and tgt.get("mode") == "curve":
             self._push_config()
 
     def _on_fixed_changed(self, val: int) -> None:
-        self.cfg["fixed_duty"] = val
+        tgt = self._active_target()
+        tgt["fixed_duty"] = val
         self.fixed_lbl.setText(f"{val}%")
         self._update_fixed_note()
         save_settings(self.cfg)
-        if self.enabled and self.cfg["mode"] == "fixed":
+        if self.enabled and tgt.get("mode") == "fixed":
             self._push_config()
 
     def _push_config(self) -> None:
+        self._ensure_fan_configs(self.fan_count)
         rpc({
             "cmd": "configure",
             "enabled": self.enabled,
+            "link_fans": bool(self.cfg.get("link_fans", True)),
             "mode": self.cfg["mode"],
             "fixed_duty": self.cfg["fixed_duty"],
             "curve": self.cfg["curve"],
+            "fan_configs": self.cfg["fan_configs"],
             "allow_fan_stop": bool(self.cfg.get("allow_fan_stop", False)),
             "fan_stop_safety": bool(self.cfg.get("fan_stop_safety", True)),
         })
@@ -1090,18 +1282,52 @@ class FanPilotWindow(QMainWindow):
         pwr = st.get("cpu_power")
         rpms = st.get("rpms") or []
         target = st.get("target_duty")
+        target_duties = st.get("target_duties") or []
+        reported_fans = int(st.get("fan_count") or self.fan_count)
+
+        if reported_fans >= 1 and reported_fans != self.fan_count:
+            self.fan_count = reported_fans
+            self._ensure_fan_configs(self.fan_count)
+            self._rebuild_fan_cards(self.fan_count)
+            self._rebuild_fan_tabs(self.fan_count)
+            self._load_active_target_ui()
 
         self.card_cpu.set_value(f"{cpu:.0f}" if cpu is not None else "--", cpu, temp_color(cpu).name())
         self.card_gpu.set_value(f"{gpu:.0f}" if gpu is not None else "n/a", gpu, temp_color(gpu).name())
         self.card_pwr.set_value(f"{pwr:.1f}" if pwr is not None else "--", pwr)
-        self.card_f0.set_value(f"{rpms[0]}" if len(rpms) > 0 else "--", rpms[0] if len(rpms) > 0 else None)
-        self.card_f1.set_value(f"{rpms[1]}" if len(rpms) > 1 else "--", rpms[1] if len(rpms) > 1 else None)
+        for i, card in enumerate(self.fan_cards):
+            val = rpms[i] if i < len(rpms) else None
+            card.set_value(f"{val}" if val is not None else "--", val)
+
+        for i, b in enumerate(self.fan_tab_btns):
+            base = fan_label(i, self.fan_count)
+            r_txt = f"{rpms[i]} RPM" if i < len(rpms) else "--"
+            d_txt = f" · {target_duties[i]}%" if i < len(target_duties) and target_duties[i] is not None else ""
+            b.setText(f"{base}  ({r_txt}{d_txt})")
+
         rpm_tip = " / ".join(f"{r}" for r in rpms) if rpms else "-- / --"
-        self.fixed_rpm_lbl.setText(f"Measured: {rpm_tip} RPM")
+        if self._is_linked():
+            self.fixed_rpm_lbl.setText(f"Measured: {rpm_tip} RPM")
+        else:
+            sel_r = rpms[self.selected_fan] if self.selected_fan < len(rpms) else None
+            self.fixed_rpm_lbl.setText(
+                f"{fan_label(self.selected_fan, self.fan_count)}: {sel_r if sel_r is not None else '--'} RPM"
+            )
 
         temps = [t for t in (cpu, gpu) if t is not None]
-        hot = max(temps) if temps else None
-        self.editor.set_live(hot, target)
+        if self._is_linked():
+            live_t = max(temps) if temps else None
+            live_d = target
+        else:
+            sensor = self._active_target().get("sensor", default_sensor_for_fan(self.selected_fan))
+            if sensor == "cpu" and cpu is not None:
+                live_t = cpu
+            elif sensor == "gpu" and gpu is not None:
+                live_t = gpu
+            else:
+                live_t = max(temps) if temps else None
+            live_d = target_duties[self.selected_fan] if self.selected_fan < len(target_duties) else target
+        self.editor.set_live(live_t, live_d)
 
         if st.get("ok"):
             if st.get("safety_override"):
@@ -1112,8 +1338,14 @@ class FanPilotWindow(QMainWindow):
                     "padding:5px 12px;font-size:11px;font-weight:700;color:#fcd34d;"
                 )
             elif st.get("active"):
-                state = f"Active ({target}%)"
-                self.state_pill.setText(f"ACTIVE · {target}%")
+                if self._is_linked() or len(target_duties) <= 1:
+                    pill_txt = f"ACTIVE · {target}%"
+                    state = f"Active ({target}%)"
+                else:
+                    parts = " / ".join(f"{d}%" for d in target_duties if d is not None)
+                    pill_txt = f"ACTIVE · {parts}"
+                    state = f"Active ({parts})"
+                self.state_pill.setText(pill_txt)
                 self.state_pill.setStyleSheet(
                     "background:#0c2233;border:1px solid #0284c7;border-radius:12px;"
                     "padding:5px 12px;font-size:11px;font-weight:700;color:#7dd3fc;"

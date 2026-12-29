@@ -145,20 +145,23 @@ class AsusEC:
         rpm = ((hi << 8) | lo) if (lo is not None and hi is not None) else -1
         return rpm, duty
 
-    def set_all_percent(self, percent: int, reassert_mode: bool = True, min_percent: int = MIN_PERCENT) -> None:
-        percent = max(min_percent, min(100, int(percent)))
-        duty = round(percent * 255 / 100)
+    def set_fans_percent(self, duties: List[int], reassert_mode: bool = True, min_percent: int = MIN_PERCENT) -> None:
         if reassert_mode:
             # Select -> manual mode -> re-select -> duty (avoids race on EC curve overwrite)
             self._tx(0xDD, (0x82, 0x32, 0), expect_reply=False)
             time.sleep(0.005)
             self._tx(0xDD, (0x82, 0x31, 1), expect_reply=False)
             time.sleep(0.005)
-        for idx in range(self.fan_count):
+        for idx, pct in enumerate(duties[: self.fan_count]):
+            pct = max(min_percent, min(100, int(pct)))
+            duty = round(pct * 255 / 100)
             self._tx(0xDD, (0x82, 0x32, idx), expect_reply=False)
             time.sleep(0.005)
             self._tx(0xDD, (0x82, 0x35, duty), expect_reply=False)
             time.sleep(0.005)
+
+    def set_all_percent(self, percent: int, reassert_mode: bool = True, min_percent: int = MIN_PERCENT) -> None:
+        self.set_fans_percent([percent] * self.fan_count, reassert_mode=reassert_mode, min_percent=min_percent)
 
     def release(self) -> None:
         # Mode register alone hands all fans back to the EC firmware curve
