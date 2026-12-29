@@ -108,6 +108,17 @@ PRESETS: Dict[str, List[Dict[str, int]]] = {
 }
 
 
+def find_logo_path() -> Optional[str]:
+    for p in (
+        os.path.join(SCRIPT_DIR, "logo.png"),
+        "/opt/fanpilot/logo.png",
+        os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png"),
+    ):
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def is_autostart_enabled() -> bool:
     return os.path.exists(AUTOSTART_PATH)
 
@@ -643,8 +654,8 @@ class FanPilotWindow(QMainWindow):
         self.setMinimumSize(760, 640)
         self.resize(int(self.cfg.get("window_width", 820)), int(self.cfg.get("window_height", 680)))
 
-        logo_path = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
-        if os.path.exists(logo_path):
+        logo_path = find_logo_path()
+        if logo_path:
             self.setWindowIcon(QIcon(logo_path))
 
         self._build_ui()
@@ -673,10 +684,8 @@ class FanPilotWindow(QMainWindow):
         hdr = QHBoxLayout()
         hdr.setSpacing(12)
         logo_lbl = QLabel()
-        logo_file = os.path.join(SCRIPT_DIR, "logo.png")
-        if not os.path.exists(logo_file):
-            logo_file = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
-        if os.path.exists(logo_file):
+        logo_file = find_logo_path()
+        if logo_file:
             logo_lbl.setPixmap(QIcon(logo_file).pixmap(36, 36))
             hdr.addWidget(logo_lbl)
 
@@ -1518,6 +1527,12 @@ def _notify_existing_instance(server_name: str) -> bool:
 def main() -> int:
     minimized = "--minimized" in sys.argv
     app = QApplication(sys.argv)
+    app.setApplicationName("FanPilot")
+    app.setApplicationDisplayName("FanPilot")
+    app.setDesktopFileName("fanpilot")
+    logo_path = find_logo_path()
+    if logo_path:
+        app.setWindowIcon(QIcon(logo_path))
     app.setQuitOnLastWindowClosed(False)
 
     # Single-instance check: focus the running window instead of opening a duplicate
