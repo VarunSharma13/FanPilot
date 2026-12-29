@@ -22,6 +22,7 @@ from typing import Deque, Dict, List, Optional
 
 try:
     from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal as pyqtSignal
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtGui import (
         QAction,
         QBrush,
@@ -53,6 +54,7 @@ try:
     )
 except ImportError:
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from PyQt6.QtGui import (
         QAction,
         QBrush,
@@ -84,6 +86,7 @@ except ImportError:
     )
 
 SOCKET_PATH = os.environ.get("FANPILOT_SOCKET", "/run/fanpilot/fanpilot.sock")
+INSTANCE_SERVER_NAME = f"fanpilot-gui-{os.getuid()}"
 CONFIG_PATH = os.path.expanduser("~/.config/fanpilot/settings.json")
 AUTOSTART_PATH = os.path.expanduser("~/.config/autostart/fanpilot.desktop")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1436,14 +1439,53 @@ class FanPilotWindow(QMainWindow):
         QApplication.quit()
 
 
+def _notify_existing_instance(server_name: str) -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(server_name)
+    if sock.waitForConnected(250):
+        sock.write(b"SHOW\n")
+        sock.waitForBytesWritten(250)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
 def main() -> int:
     minimized = "--minimized" in sys.argv
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
+    # Single-instance check: focus the running window instead of opening a duplicate
+    if _notify_existing_instance(INSTANCE_SERVER_NAME):
+        return 0
+
+    QLocalServer.removeServer(INSTANCE_SERVER_NAME)
+    instance_server = QLocalServer(app)
+    instance_server.listen(INSTANCE_SERVER_NAME)
+
     win = FanPilotWindow()
+
+    def _on_new_instance() -> None:
+        while instance_server.hasPendingConnections():
+            conn = instance_server.nextPendingConnection()
+            if conn is None:
+                continue
+            conn.readyRead.connect(lambda c=conn: (c.readAll(), win._show_window(), c.close()))
+            conn.disconnected.connect(conn.deleteLater)
+            # In case the client disconnects immediately after flushing
+            if conn.bytesAvailable() > 0:
+                conn.readAll()
+                win._show_window()
+                conn.close()
+
+    instance_server.newConnection.connect(_on_new_instance)
+
     if not minimized:
         win.show()
-    return app.exec()
+    ret = app.exec()
+    instance_server.close()
+    QLocalServer.removeServer(INSTANCE_SERVER_NAME)
+    return ret
 
 
 if __name__ == "__main__":
