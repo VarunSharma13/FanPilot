@@ -1309,8 +1309,30 @@ class FanPilotWindow(QMainWindow):
         set_glow(self.toggle_btn, self.enabled, "#38bdf8", blur=24.0, alpha=210)
         self._push_config()
 
+    def _ensure_linked_for_tray(self) -> None:
+        if not self.cfg.get("link_fans", True):
+            self.cfg["link_fans"] = True
+            self.link_fans_chk.blockSignals(True)
+            self.link_fans_chk.setChecked(True)
+            self.link_fans_chk.blockSignals(False)
+            self._load_active_target_ui()
+
     def _tray_preset(self, name: str) -> None:
+        self._ensure_linked_for_tray()
         self._apply_preset(name)
+        if not self.enabled:
+            self.toggle_btn.setChecked(True)
+            self._on_toggle()
+
+    def _tray_fixed(self, duty: int) -> None:
+        self._ensure_linked_for_tray()
+        self.cfg["fixed_duty"] = duty
+        self.slider.blockSignals(True)
+        self.slider.setValue(duty)
+        self.slider.blockSignals(False)
+        self.fixed_lbl.setText(f"{duty}%")
+        self._update_fixed_note()
+        self._set_mode("fixed")
         if not self.enabled:
             self.toggle_btn.setChecked(True)
             self._on_toggle()
@@ -1318,18 +1340,10 @@ class FanPilotWindow(QMainWindow):
     def _tray_stop(self) -> None:
         if not self.cfg.get("allow_fan_stop", False):
             return
-        self.slider.setValue(0)
-        self._set_mode("fixed")
-        if not self.enabled:
-            self.toggle_btn.setChecked(True)
-            self._on_toggle()
+        self._tray_fixed(0)
 
     def _tray_max(self) -> None:
-        self.slider.setValue(100)
-        self._set_mode("fixed")
-        if not self.enabled:
-            self.toggle_btn.setChecked(True)
-            self._on_toggle()
+        self._tray_fixed(100)
 
     def _set_mode(self, mode: str, push: bool = True) -> None:
         mode = "fixed" if mode == "fixed" else "curve"
