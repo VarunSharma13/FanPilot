@@ -176,6 +176,7 @@ def load_settings() -> Dict:
         "fan_configs": [make_default_fan_config(0), make_default_fan_config(1)],
         "selected_fan": 0,
         "keep_in_tray": True,
+        "auto_enable": False,
         "allow_fan_stop": False,
         "fan_stop_safety": True,
         "window_width": 820,
@@ -192,6 +193,7 @@ def load_settings() -> Dict:
     # Normalize critical types so corrupt/partial files never break startup
     defaults["link_fans"] = bool(defaults.get("link_fans", True))
     defaults["keep_in_tray"] = bool(defaults.get("keep_in_tray", True))
+    defaults["auto_enable"] = bool(defaults.get("auto_enable", False))
     defaults["allow_fan_stop"] = bool(defaults.get("allow_fan_stop", False))
     defaults["fan_stop_safety"] = bool(defaults.get("fan_stop_safety", True)) if defaults["allow_fan_stop"] else True
     defaults["mode"] = "fixed" if defaults.get("mode") == "fixed" else "curve"
@@ -649,6 +651,10 @@ class FanPilotWindow(QMainWindow):
         self._apply_style()
         self._build_tray()
 
+        if self.cfg.get("auto_enable", False):
+            self.toggle_btn.setChecked(True)
+            self._on_toggle()
+
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
@@ -862,17 +868,27 @@ class FanPilotWindow(QMainWindow):
         self.disable_cutoff_chk.stateChanged.connect(self._on_disable_cutoff_chk)
         fs_row.addWidget(self.disable_cutoff_chk)
         fs_row.addStretch()
+        opts_lay.addLayout(fs_row)
+
+        app_row = QHBoxLayout()
+        app_row.setSpacing(18)
+        self.auto_enable_chk = QCheckBox("Auto-enable on launch")
+        self.auto_enable_chk.setToolTip("Automatically turn Fan control ON using your saved settings when FanPilot opens")
+        self.auto_enable_chk.setChecked(bool(self.cfg.get("auto_enable", False)))
+        self.auto_enable_chk.stateChanged.connect(self._on_auto_enable_chk)
+        app_row.addWidget(self.auto_enable_chk)
 
         self.autostart_chk = QCheckBox("Start at login")
         self.autostart_chk.setChecked(is_autostart_enabled())
         self.autostart_chk.stateChanged.connect(self._on_autostart_chk)
-        fs_row.addWidget(self.autostart_chk)
+        app_row.addWidget(self.autostart_chk)
 
         self.tray_chk = QCheckBox("Keep in tray")
         self.tray_chk.setChecked(bool(self.cfg.get("keep_in_tray", True)))
         self.tray_chk.stateChanged.connect(self._on_tray_chk)
-        fs_row.addWidget(self.tray_chk)
-        opts_lay.addLayout(fs_row)
+        app_row.addWidget(self.tray_chk)
+        app_row.addStretch()
+        opts_lay.addLayout(app_row)
 
         self.safety_warn_lbl = QLabel("⚠ Safety cutoff disabled — 0% fan speed will stay stopped even above 65°C.")
         self.safety_warn_lbl.setStyleSheet("color: #f59e0b; font-size: 11px; font-weight: 600;")
@@ -1258,6 +1274,10 @@ class FanPilotWindow(QMainWindow):
         save_settings(self.cfg)
         self._apply_fan_stop_ui()
         self._push_config()
+
+    def _on_auto_enable_chk(self) -> None:
+        self.cfg["auto_enable"] = self.auto_enable_chk.isChecked()
+        save_settings(self.cfg)
 
     def _on_autostart_chk(self) -> None:
         set_autostart_enabled(self.autostart_chk.isChecked())
