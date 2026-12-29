@@ -265,26 +265,49 @@ class Sparkline(QWidget):
 
 
 class StatCard(QFrame):
-    def __init__(self, title: str, color: str, min_v: float = 0.0, max_v: float = 100.0):
+    def __init__(self, title: str, color: str, unit: str = "", min_v: float = 0.0, max_v: float = 100.0):
         super().__init__()
         self.setObjectName("StatCard")
+        self.base_color = color
+        self.unit = unit
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 8)
-        lay.setSpacing(2)
+        lay.setContentsMargins(14, 11, 14, 9)
+        lay.setSpacing(3)
 
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        self.dot = QLabel("●")
+        self.dot.setStyleSheet(f"color: {color}; font-size: 9px;")
         self.title_lbl = QLabel(title.upper())
         self.title_lbl.setObjectName("CardTitle")
+        top.addWidget(self.dot)
+        top.addWidget(self.title_lbl)
+        top.addStretch()
+        lay.addLayout(top)
+
+        val_row = QHBoxLayout()
+        val_row.setSpacing(4)
+        val_row.setContentsMargins(0, 0, 0, 0)
         self.val_lbl = QLabel("--")
         self.val_lbl.setObjectName("CardValue")
         self.val_lbl.setStyleSheet(f"color: {color};")
-        self.spark = Sparkline(color, min_v, max_v)
+        self.unit_lbl = QLabel(unit)
+        self.unit_lbl.setObjectName("CardUnit")
+        self.unit_lbl.setAlignment(Qt.AlignmentFlag.AlignBottom)
+        val_row.addWidget(self.val_lbl)
+        val_row.addWidget(self.unit_lbl)
+        val_row.addStretch()
+        lay.addLayout(val_row)
 
-        lay.addWidget(self.title_lbl)
-        lay.addWidget(self.val_lbl)
+        self.spark = Sparkline(color, min_v, max_v)
         lay.addWidget(self.spark)
 
-    def set_value(self, text: str, num: Optional[float]) -> None:
+    def set_value(self, text: str, num: Optional[float], color: Optional[str] = None) -> None:
         self.val_lbl.setText(text)
+        c = color or self.base_color
+        self.val_lbl.setStyleSheet(f"color: {c};")
+        self.dot.setStyleSheet(f"color: {c}; font-size: 9px;")
+        self.spark.color = QColor(c)
         self.spark.push(num)
 
 
@@ -393,32 +416,37 @@ class CurveEditor(QWidget):
         r = self._plot_rect()
 
         # Background
-        p.setBrush(QColor("#0f172a"))
+        p.setBrush(QColor("#0a101d"))
         p.setPen(QPen(QColor("#1e293b"), 1))
-        p.drawRoundedRect(r, 8, 8)
+        p.drawRoundedRect(r, 10, 10)
 
         # Grid + labels
         p.setFont(QFont("Sans Serif", 9))
         for d in range(0 if self.min_duty == 0 else 20, 101, 20):
             y = self._to_screen(TEMP_MIN, d).y()
-            p.setPen(QPen(QColor("#1e293b"), 1))
-            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QPen(QColor("#1e293b"), 1, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(r.left() + 1, y), QPointF(r.right() - 1, y))
             p.setPen(QColor("#64748b"))
-            p.drawText(QRectF(0, y - 8, self.PAD_L - 8, 16),
+            p.drawText(QRectF(0, y - 8, self.PAD_L - 9, 16),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{d}%")
 
         for t in range(20, 101, 10):
             x = self._to_screen(t, 0).x()
-            p.setPen(QPen(QColor("#1e293b"), 1))
-            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+            p.setPen(QPen(QColor("#1a2438"), 1, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(x, r.top() + 1), QPointF(x, r.bottom() - 1))
             p.setPen(QColor("#64748b"))
-            p.drawText(QRectF(x - 18, r.bottom() + 6, 36, 18),
-                       Qt.AlignmentFlag.AlignCenter, f"{t}°")
+            p.drawText(QRectF(x - 18, r.bottom() + 7, 36, 18),
+                       Qt.AlignmentFlag.AlignCenter, f"{t}°C")
 
         # Shade area below min duty when fan stop is disabled
         if self.min_duty > 0:
             y_min = self._to_screen(TEMP_MIN, self.min_duty).y()
-            p.fillRect(QRectF(r.left(), y_min, r.width(), r.bottom() - y_min), QColor(239, 68, 68, 18))
+            p.fillRect(QRectF(r.left() + 1, y_min, r.width() - 2, r.bottom() - y_min - 1), QColor(239, 68, 68, 16))
+        else:
+            # Subtle highlight strip for 0% fan-stop line
+            y0 = self._to_screen(TEMP_MIN, 0).y()
+            p.setPen(QPen(QColor(245, 158, 11, 70), 2))
+            p.drawLine(QPointF(r.left() + 2, y0 - 1), QPointF(r.right() - 2, y0 - 1))
 
         if not self.points:
             return
@@ -439,40 +467,62 @@ class CurveEditor(QWidget):
         fill.closeSubpath()
 
         grad = QLinearGradient(0, r.top(), 0, r.bottom())
-        grad.setColorAt(0, QColor(56, 189, 248, 85))
-        grad.setColorAt(1, QColor(56, 189, 248, 5))
+        grad.setColorAt(0, QColor(56, 189, 248, 95))
+        grad.setColorAt(0.7, QColor(56, 189, 248, 22))
+        grad.setColorAt(1, QColor(56, 189, 248, 4))
         p.fillPath(fill, grad)
 
+        # Soft glow + crisp main stroke
+        p.setPen(QPen(QColor(56, 189, 248, 55), 6))
+        p.drawPath(path)
         p.setPen(QPen(QColor("#38bdf8"), 2.5))
         p.drawPath(path)
 
-        # Live temperature crosshair
+        # Live temperature crosshair + pill readout
         if self.live_temp is not None:
             lt = max(TEMP_MIN, min(TEMP_MAX, self.live_temp))
             lx = self._to_screen(lt, 0).x()
-            p.setPen(QPen(QColor(245, 158, 11, 160), 1.5, Qt.PenStyle.DashLine))
-            p.drawLine(QPointF(lx, r.top()), QPointF(lx, r.bottom()))
+            p.setPen(QPen(QColor(245, 158, 11, 150), 1.5, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(lx, r.top() + 2), QPointF(lx, r.bottom() - 2))
             if self.live_duty is not None:
                 lp = self._to_screen(lt, self.live_duty)
                 p.setBrush(QColor("#f59e0b"))
-                p.setPen(QPen(QColor("#0f172a"), 2))
-                p.drawEllipse(lp, 6, 6)
+                p.setPen(QPen(QColor("#0a101d"), 2.5))
+                p.drawEllipse(lp, 6.5, 6.5)
+
+                tag = f"{int(round(self.live_temp))}°C · {self.live_duty}%"
+                p.setFont(QFont("Sans Serif", 8, QFont.Weight.Bold))
+                tw = 74
+                th = 19
+                tx = max(r.left() + 6, min(r.right() - tw - 6, lx - tw / 2))
+                ty = r.top() + 8
+                tag_rect = QRectF(tx, ty, tw, th)
+                p.setBrush(QColor(15, 23, 42, 230))
+                p.setPen(QPen(QColor("#f59e0b"), 1))
+                p.drawRoundedRect(tag_rect, 9, 9)
+                p.setPen(QColor("#fde68a"))
+                p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
 
         # Control points
         for i, pt in enumerate(self.points):
             sp = self._to_screen(pt["temp"], pt["duty"])
             active = i in (self.drag_idx, self.hover_idx)
-            rad = 8 if active else 6
-            p.setBrush(QColor("#ffffff") if active else QColor("#38bdf8"))
-            p.setPen(QPen(QColor("#0f172a"), 2))
+            rad = 8.5 if active else 6
+            p.setBrush(QColor("#f8fafc") if active else QColor("#38bdf8"))
+            p.setPen(QPen(QColor("#0a101d"), 2.5))
             p.drawEllipse(sp, rad, rad)
             if active:
                 lbl = f"{pt['temp']}°C → {pt['duty']}%"
                 p.setFont(QFont("Sans Serif", 9, QFont.Weight.Bold))
+                tw, th = 90, 22
+                tx = min(r.right() - tw - 4, max(r.left() + 4, sp.x() - tw / 2))
+                ty = max(r.top() + 30, sp.y() - th - 12)
+                pill = QRectF(tx, ty, tw, th)
+                p.setBrush(QColor(15, 23, 42, 240))
+                p.setPen(QPen(QColor("#38bdf8"), 1.2))
+                p.drawRoundedRect(pill, 6, 6)
                 p.setPen(QColor("#f8fafc"))
-                tx = min(r.right() - 88, max(r.left() + 4, sp.x() - 40))
-                ty = max(r.top() + 14, sp.y() - 14)
-                p.drawText(QPointF(tx, ty), lbl)
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, lbl)
 
 
 class FanPilotWindow(QMainWindow):
@@ -503,6 +553,7 @@ class FanPilotWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("CentralWidget")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(20, 18, 20, 16)
@@ -510,8 +561,17 @@ class FanPilotWindow(QMainWindow):
 
         # Header
         hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        logo_lbl = QLabel()
+        logo_file = os.path.join(SCRIPT_DIR, "logo.png")
+        if not os.path.exists(logo_file):
+            logo_file = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
+        if os.path.exists(logo_file):
+            logo_lbl.setPixmap(QIcon(logo_file).pixmap(36, 36))
+            hdr.addWidget(logo_lbl)
+
         title_box = QVBoxLayout()
-        title_box.setSpacing(2)
+        title_box.setSpacing(1)
         title = QLabel("FanPilot")
         title.setObjectName("AppTitle")
         subtitle = QLabel("ASUS direct EC fan control for Linux")
@@ -521,9 +581,14 @@ class FanPilotWindow(QMainWindow):
         hdr.addLayout(title_box)
         hdr.addStretch()
 
+        self.state_pill = QLabel("CONNECTING")
+        self.state_pill.setObjectName("StatePill")
+        hdr.addWidget(self.state_pill)
+
         self.toggle_btn = QPushButton("Fan control: OFF")
         self.toggle_btn.setCheckable(True)
         self.toggle_btn.setObjectName("ToggleBtn")
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_btn.clicked.connect(self._on_toggle)
         hdr.addWidget(self.toggle_btn)
         root.addLayout(hdr)
@@ -531,11 +596,11 @@ class FanPilotWindow(QMainWindow):
         # Stat cards row
         cards = QHBoxLayout()
         cards.setSpacing(10)
-        self.card_cpu = StatCard("CPU Temp", "#38bdf8", 30, 100)
-        self.card_gpu = StatCard("GPU Temp", "#a78bfa", 30, 100)
-        self.card_pwr = StatCard("CPU Power", "#f59e0b", 0, 100)
-        self.card_f0 = StatCard("CPU Fan", "#34d399", 0, 6500)
-        self.card_f1 = StatCard("GPU Fan", "#34d399", 0, 6500)
+        self.card_cpu = StatCard("CPU Temp", "#38bdf8", "°C", 30, 100)
+        self.card_gpu = StatCard("GPU Temp", "#a78bfa", "°C", 30, 100)
+        self.card_pwr = StatCard("CPU Power", "#f59e0b", "W", 0, 100)
+        self.card_f0 = StatCard("CPU Fan", "#34d399", "RPM", 0, 6500)
+        self.card_f1 = StatCard("GPU Fan", "#34d399", "RPM", 0, 6500)
         for c in (self.card_cpu, self.card_gpu, self.card_pwr, self.card_f0, self.card_f1):
             cards.addWidget(c)
         root.addLayout(cards)
@@ -597,16 +662,37 @@ class FanPilotWindow(QMainWindow):
         fixed_page = QWidget()
         f_lay = QVBoxLayout(fixed_page)
         f_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        f_lay.setSpacing(18)
+        f_lay.setSpacing(14)
 
         self.fixed_lbl = QLabel(f"{self.cfg['fixed_duty']}%")
         self.fixed_lbl.setObjectName("FixedBig")
         self.fixed_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         f_lay.addWidget(self.fixed_lbl)
 
+        self.fixed_rpm_lbl = QLabel("Measured: -- / -- RPM")
+        self.fixed_rpm_lbl.setObjectName("MutedText")
+        self.fixed_rpm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_lay.addWidget(self.fixed_rpm_lbl)
+
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(8)
+        quick_row.addStretch()
+        self.quick_btns: Dict[int, QPushButton] = {}
+        for pct in (0, 20, 40, 60, 80, 100):
+            qb = QPushButton("0% Stop" if pct == 0 else "100% Max" if pct == 100 else f"{pct}%")
+            qb.setObjectName("PresetBtn")
+            qb.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb.clicked.connect(lambda _c=False, v=pct: self.slider.setValue(v))
+            self.quick_btns[pct] = qb
+            quick_row.addWidget(qb)
+        quick_row.addStretch()
+        f_lay.addLayout(quick_row)
+
         slider_row = QHBoxLayout()
+        slider_row.setSpacing(10)
         btn_minus = QPushButton("−")
         btn_minus.setObjectName("StepBtn")
+        btn_minus.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_minus.clicked.connect(lambda: self.slider.setValue(self.slider.value() - 5))
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(min_d, 100)
@@ -614,6 +700,7 @@ class FanPilotWindow(QMainWindow):
         self.slider.valueChanged.connect(self._on_fixed_changed)
         btn_plus = QPushButton("+")
         btn_plus.setObjectName("StepBtn")
+        btn_plus.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_plus.clicked.connect(lambda: self.slider.setValue(self.slider.value() + 5))
         slider_row.addWidget(btn_minus)
         slider_row.addWidget(self.slider, 1)
@@ -626,76 +713,103 @@ class FanPilotWindow(QMainWindow):
         f_lay.addWidget(self.fixed_note)
         self.stack.addWidget(fixed_page)
 
-        # Fan Stop options bar
+        # Options card (tidy grouped toggles)
+        opts_card = QFrame()
+        opts_card.setObjectName("OptsCard")
+        opts_lay = QVBoxLayout(opts_card)
+        opts_lay.setContentsMargins(14, 10, 14, 10)
+        opts_lay.setSpacing(6)
+
         fs_row = QHBoxLayout()
-        fs_row.setSpacing(16)
+        fs_row.setSpacing(18)
         self.fan_stop_chk = QCheckBox("Enable Fan Stop (0%)")
         self.fan_stop_chk.setChecked(bool(self.cfg.get("allow_fan_stop", False)))
         self.fan_stop_chk.stateChanged.connect(self._on_fan_stop_chk)
         fs_row.addWidget(self.fan_stop_chk)
 
-        self.disable_cutoff_chk = QCheckBox("Disable 65°C safety cutoff (allow 0% at any temp)")
+        self.disable_cutoff_chk = QCheckBox("Disable 65°C safety cutoff")
+        self.disable_cutoff_chk.setToolTip("Allows 0% fan speed at any temperature — use carefully!")
         self.disable_cutoff_chk.setChecked(not bool(self.cfg.get("fan_stop_safety", True)))
         self.disable_cutoff_chk.stateChanged.connect(self._on_disable_cutoff_chk)
         fs_row.addWidget(self.disable_cutoff_chk)
         fs_row.addStretch()
-        root.addLayout(fs_row)
 
-        self.safety_warn_lbl = QLabel("⚠ Safety cutoff disabled: 0% fan speed will stay stopped even above 65°C.")
-        self.safety_warn_lbl.setStyleSheet("color: #f59e0b; font-size: 11px;")
-        root.addWidget(self.safety_warn_lbl)
+        self.autostart_chk = QCheckBox("Start at login")
+        self.autostart_chk.setChecked(is_autostart_enabled())
+        self.autostart_chk.stateChanged.connect(self._on_autostart_chk)
+        fs_row.addWidget(self.autostart_chk)
 
-        # Footer
+        self.tray_chk = QCheckBox("Keep in tray")
+        self.tray_chk.setChecked(bool(self.cfg.get("keep_in_tray", True)))
+        self.tray_chk.stateChanged.connect(self._on_tray_chk)
+        fs_row.addWidget(self.tray_chk)
+        opts_lay.addLayout(fs_row)
+
+        self.safety_warn_lbl = QLabel("⚠ Safety cutoff disabled — 0% fan speed will stay stopped even above 65°C.")
+        self.safety_warn_lbl.setStyleSheet("color: #f59e0b; font-size: 11px; font-weight: 600;")
+        opts_lay.addWidget(self.safety_warn_lbl)
+        root.addWidget(opts_card)
+
+        # Footer status line
         ftr = QHBoxLayout()
         self.status_lbl = QLabel("Connecting to fanpilotd...")
         self.status_lbl.setObjectName("MutedText")
         ftr.addWidget(self.status_lbl)
         ftr.addStretch()
-
-        self.autostart_chk = QCheckBox("Start at login")
-        self.autostart_chk.setChecked(is_autostart_enabled())
-        self.autostart_chk.stateChanged.connect(self._on_autostart_chk)
-        ftr.addWidget(self.autostart_chk)
-
-        self.tray_chk = QCheckBox("Keep running in tray when closed")
-        self.tray_chk.setChecked(bool(self.cfg.get("keep_in_tray", True)))
-        self.tray_chk.stateChanged.connect(self._on_tray_chk)
-        ftr.addWidget(self.tray_chk)
         root.addLayout(ftr)
 
         self._set_mode(self.cfg.get("mode", "curve"), push=False)
 
     def _apply_style(self) -> None:
         self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #0b1120;
+            QMainWindow, #CentralWidget {
+                background-color: #080d18;
                 color: #e2e8f0;
                 font-family: "Inter", "Segoe UI", "Sans Serif";
             }
-            #AppTitle { font-size: 22px; font-weight: 700; color: #f8fafc; }
-            #AppSubtitle { font-size: 12px; color: #94a3b8; }
-            #MutedText { font-size: 12px; color: #64748b; }
-            #StatCard {
-                background-color: #111a2e;
-                border: 1px solid #1e293b;
-                border-radius: 10px;
+            QWidget {
+                color: #e2e8f0;
+                font-family: "Inter", "Segoe UI", "Sans Serif";
             }
-            #CardTitle { font-size: 10px; font-weight: 600; color: #94a3b8; letter-spacing: 1px; }
-            #CardValue { font-size: 19px; font-weight: 700; }
-            #Panel {
+            QLabel, QCheckBox, Sparkline {
+                background-color: transparent;
+            }
+            #AppTitle { font-size: 22px; font-weight: 700; color: #f8fafc; letter-spacing: 0.2px; }
+            #AppSubtitle { font-size: 12px; color: #94a3b8; }
+            #MutedText { font-size: 12px; color: #7c8aa0; }
+            #StatePill {
                 background-color: #111a2e;
+                border: 1px solid #26344d;
+                border-radius: 12px;
+                padding: 5px 12px;
+                font-size: 11px;
+                font-weight: 700;
+                color: #94a3b8;
+                letter-spacing: 0.6px;
+            }
+            #StatCard {
+                background-color: #0f172a;
+                border: 1px solid #1e293b;
+                border-radius: 12px;
+            }
+            #CardTitle { font-size: 10px; font-weight: 700; color: #94a3b8; letter-spacing: 1px; }
+            #CardValue { font-size: 23px; font-weight: 700; }
+            #CardUnit { font-size: 11px; font-weight: 600; color: #64748b; padding-bottom: 3px; }
+            #Panel, #OptsCard {
+                background-color: #0f172a;
                 border: 1px solid #1e293b;
                 border-radius: 12px;
             }
             #ToggleBtn {
-                background-color: #1e293b;
+                background-color: #162036;
                 border: 1px solid #334155;
-                border-radius: 10px;
-                padding: 10px 18px;
+                border-radius: 18px;
+                padding: 9px 20px;
                 font-size: 13px;
-                font-weight: 600;
+                font-weight: 700;
                 color: #cbd5e1;
             }
+            #ToggleBtn:hover { border-color: #475569; }
             #ToggleBtn:checked {
                 background-color: #0284c7;
                 border-color: #38bdf8;
@@ -705,51 +819,65 @@ class FanPilotWindow(QMainWindow):
                 background-color: transparent;
                 border: 1px solid #1e293b;
                 border-radius: 8px;
-                padding: 7px 16px;
+                padding: 7px 18px;
                 color: #94a3b8;
                 font-weight: 600;
             }
+            #ModeTab:hover { color: #e2e8f0; border-color: #334155; }
             #ModeTab:checked {
-                background-color: #1e293b;
+                background-color: #162036;
                 border-color: #38bdf8;
                 color: #f8fafc;
             }
             #PresetBtn {
-                background-color: #1e293b;
-                border: 1px solid #334155;
-                border-radius: 7px;
-                padding: 5px 12px;
+                background-color: #162036;
+                border: 1px solid #2b3a55;
+                border-radius: 8px;
+                padding: 5px 13px;
                 color: #e2e8f0;
                 font-size: 12px;
+                font-weight: 600;
             }
-            #PresetBtn:hover { border-color: #38bdf8; }
-            #FixedBig { font-size: 56px; font-weight: 700; color: #38bdf8; }
+            #PresetBtn:hover { border-color: #38bdf8; background-color: #1c2a44; }
+            #FixedBig { font-size: 62px; font-weight: 700; color: #38bdf8; }
             #StepBtn {
-                background-color: #1e293b;
-                border: 1px solid #334155;
-                border-radius: 8px;
-                width: 40px;
-                height: 36px;
+                background-color: #162036;
+                border: 1px solid #2b3a55;
+                border-radius: 10px;
+                width: 42px;
+                height: 38px;
                 font-size: 18px;
                 font-weight: 700;
             }
-            #StepBtn:hover { border-color: #38bdf8; }
+            #StepBtn:hover { border-color: #38bdf8; background-color: #1c2a44; }
+            QCheckBox { spacing: 7px; font-size: 12px; color: #cbd5e1; }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                border-radius: 4px;
+                border: 1px solid #475569;
+                background-color: #0b1220;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #0284c7;
+                border-color: #38bdf8;
+            }
             QSlider::groove:horizontal {
-                height: 8px;
-                background: #1e293b;
+                height: 9px;
+                background: #1a2438;
                 border-radius: 4px;
             }
             QSlider::sub-page:horizontal {
-                background: #38bdf8;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284c7, stop:1 #38bdf8);
                 border-radius: 4px;
             }
             QSlider::handle:horizontal {
-                width: 20px;
-                height: 20px;
-                margin: -6px 0;
-                border-radius: 10px;
+                width: 22px;
+                height: 22px;
+                margin: -7px 0;
+                border-radius: 11px;
                 background: #f8fafc;
-                border: 2px solid #38bdf8;
+                border: 2.5px solid #38bdf8;
             }
         """)
 
@@ -812,6 +940,7 @@ class FanPilotWindow(QMainWindow):
         min_d = 0 if allow else MIN_DUTY
 
         self.btn_preset_0db.setVisible(allow)
+        self.quick_btns[0].setVisible(allow)
         self.act_preset_0db.setVisible(allow)
         self.act_fan_stop.setVisible(allow)
         self.disable_cutoff_chk.setVisible(allow)
@@ -945,6 +1074,11 @@ class FanPilotWindow(QMainWindow):
     def _tick(self) -> None:
         st = rpc({"cmd": "status", "heartbeat": self.enabled})
         if st is None:
+            self.state_pill.setText("OFFLINE")
+            self.state_pill.setStyleSheet(
+                "background:#2a1215;border:1px solid #7f1d1d;border-radius:12px;"
+                "padding:5px 12px;font-size:11px;font-weight:700;color:#fca5a5;"
+            )
             self.status_lbl.setText("Daemon not running (start fanpilotd: sudo systemctl start fanpilotd)")
             self.tray.setIcon(make_temp_tray_icon(None, False))
             self.tray.setToolTip("FanPilot — daemon offline")
@@ -957,11 +1091,13 @@ class FanPilotWindow(QMainWindow):
         rpms = st.get("rpms") or []
         target = st.get("target_duty")
 
-        self.card_cpu.set_value(f"{cpu:.0f} °C" if cpu is not None else "--", cpu)
-        self.card_gpu.set_value(f"{gpu:.0f} °C" if gpu is not None else "n/a", gpu)
-        self.card_pwr.set_value(f"{pwr:.1f} W" if pwr is not None else "--", pwr)
+        self.card_cpu.set_value(f"{cpu:.0f}" if cpu is not None else "--", cpu, temp_color(cpu).name())
+        self.card_gpu.set_value(f"{gpu:.0f}" if gpu is not None else "n/a", gpu, temp_color(gpu).name())
+        self.card_pwr.set_value(f"{pwr:.1f}" if pwr is not None else "--", pwr)
         self.card_f0.set_value(f"{rpms[0]}" if len(rpms) > 0 else "--", rpms[0] if len(rpms) > 0 else None)
         self.card_f1.set_value(f"{rpms[1]}" if len(rpms) > 1 else "--", rpms[1] if len(rpms) > 1 else None)
+        rpm_tip = " / ".join(f"{r}" for r in rpms) if rpms else "-- / --"
+        self.fixed_rpm_lbl.setText(f"Measured: {rpm_tip} RPM")
 
         temps = [t for t in (cpu, gpu) if t is not None]
         hot = max(temps) if temps else None
@@ -970,18 +1106,33 @@ class FanPilotWindow(QMainWindow):
         if st.get("ok"):
             if st.get("safety_override"):
                 state = "Safety override (≥65°C) — EC auto"
+                self.state_pill.setText("SAFETY ≥65°C")
+                self.state_pill.setStyleSheet(
+                    "background:#2a1f0b;border:1px solid #d97706;border-radius:12px;"
+                    "padding:5px 12px;font-size:11px;font-weight:700;color:#fcd34d;"
+                )
             elif st.get("active"):
                 state = f"Active ({target}%)"
+                self.state_pill.setText(f"ACTIVE · {target}%")
+                self.state_pill.setStyleSheet(
+                    "background:#0c2233;border:1px solid #0284c7;border-radius:12px;"
+                    "padding:5px 12px;font-size:11px;font-weight:700;color:#7dd3fc;"
+                )
             else:
                 state = "Auto (EC firmware)"
+                self.state_pill.setText("EC AUTO")
+                self.state_pill.setStyleSheet(
+                    "background:#111a2e;border:1px solid #26344d;border-radius:12px;"
+                    "padding:5px 12px;font-size:11px;font-weight:700;color:#94a3b8;"
+                )
             self.status_lbl.setText(
                 f"{state} • HealthyTable v{st.get('table_version')} • {st.get('fan_count')} fans"
             )
         else:
+            self.state_pill.setText("EC ERROR")
             self.status_lbl.setText(f"EC error: {st.get('error')}")
 
         self.tray.setIcon(make_temp_tray_icon(cpu, bool(st.get("active"))))
-        rpm_tip = " / ".join(f"{r}" for r in rpms) if rpms else "--"
         self.tray.setToolTip(f"FanPilot • CPU {cpu}°C • {rpm_tip} RPM")
 
     def closeEvent(self, event) -> None:
