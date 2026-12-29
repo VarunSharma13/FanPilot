@@ -1490,8 +1490,11 @@ class FanPilotWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
+        self.quitting = True
         rpc({"cmd": "release"})
+        self.tray.hide()
         event.accept()
+        QApplication.quit()
 
     def _quit_app(self) -> None:
         self._save_window_state()
