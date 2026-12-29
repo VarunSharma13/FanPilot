@@ -449,9 +449,14 @@ class CurveEditor(QWidget):
         r = self._plot_rect()
 
         # Background
+        plot_clip = QPainterPath()
+        plot_clip.addRoundedRect(r, 10, 10)
         p.setBrush(QColor("#0a101d"))
         p.setPen(QPen(QColor("#1e293b"), 1))
-        p.drawRoundedRect(r, 10, 10)
+        p.drawPath(plot_clip)
+
+        # Reset brush so drawPath calls only stroke and never fill over the gradient
+        p.setBrush(Qt.BrushStyle.NoBrush)
 
         # Grid + labels
         p.setFont(QFont("Sans Serif", 9))
@@ -471,17 +476,22 @@ class CurveEditor(QWidget):
             p.drawText(QRectF(x - 18, r.bottom() + 7, 36, 18),
                        Qt.AlignmentFlag.AlignCenter, f"{t}°C")
 
+        # Clip shaded areas, gradient fill, and curve strokes to the rounded plot rect
+        p.save()
+        p.setClipPath(plot_clip)
+
         # Shade area below min duty when fan stop is disabled
         if self.min_duty > 0:
             y_min = self._to_screen(TEMP_MIN, self.min_duty).y()
-            p.fillRect(QRectF(r.left() + 1, y_min, r.width() - 2, r.bottom() - y_min - 1), QColor(239, 68, 68, 16))
+            p.fillRect(QRectF(r.left(), y_min, r.width(), r.bottom() - y_min), QColor(239, 68, 68, 16))
         else:
             # Subtle highlight strip for 0% fan-stop line
             y0 = self._to_screen(TEMP_MIN, 0).y()
             p.setPen(QPen(QColor(245, 158, 11, 70), 2))
-            p.drawLine(QPointF(r.left() + 2, y0 - 1), QPointF(r.right() - 2, y0 - 1))
+            p.drawLine(QPointF(r.left(), y0 - 1), QPointF(r.right(), y0 - 1))
 
         if not self.points:
+            p.restore()
             return
 
         # Curve path (flat past both ends)
@@ -510,6 +520,13 @@ class CurveEditor(QWidget):
         p.drawPath(path)
         p.setPen(QPen(QColor("#38bdf8"), 2.5))
         p.drawPath(path)
+
+        p.restore()
+
+        # Re-draw crisp border on top of clipped fill/stroke edges
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#1e293b"), 1))
+        p.drawPath(plot_clip)
 
         # Live temperature crosshair + pill readout
         if self.live_temp is not None:
