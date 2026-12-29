@@ -1,0 +1,895 @@
+#!/usr/bin/env python3
+"""
+FanPilot for Linux - Qt6 GUI (PySide6 or PyQt6) + system tray icon.
+
+Runs unprivileged as the logged-in user and talks to the root fanpilotd daemon
+over /run/fanpilot/fanpilot.sock (same security split as FanPilot on Windows).
+
+Features:
+  - Live CPU/GPU temperature, CPU power (W), and per-fan RPM with 90s sparklines
+  - Interactive draggable fan curve editor + Quiet / Balanced / Cool presets
+  - Fixed speed mode (20-100%) with slider and -/+ buttons
+  - Dynamic system tray icon displaying live CPU temperature
+  - Safe by default: fan control starts OFF on open and releases fans on Quit
+"""
+
+import collections
+import json
+import os
+import socket
+import sys
+from typing import Deque, Dict, List, Optional
+
+try:
+    from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal as pyqtSignal
+    from PySide6.QtGui import (
+        QAction,
+        QBrush,
+        QColor,
+        QFont,
+        QIcon,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QPixmap,
+    )
+    from PySide6.QtWidgets import (
+        QApplication,
+        QCheckBox,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMainWindow,
+        QMenu,
+        QPushButton,
+        QSlider,
+        QStackedWidget,
+        QSystemTrayIcon,
+        QVBoxLayout,
+        QWidget,
+    )
+except ImportError:
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtGui import (
+        QAction,
+        QBrush,
+        QColor,
+        QFont,
+        QIcon,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QPixmap,
+    )
+    from PyQt6.QtWidgets import (
+        QApplication,
+        QCheckBox,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMainWindow,
+        QMenu,
+        QPushButton,
+        QSlider,
+        QStackedWidget,
+        QSystemTrayIcon,
+        QVBoxLayout,
+        QWidget,
+    )
+
+SOCKET_PATH = os.environ.get("FANPILOT_SOCKET", "/run/fanpilot/fanpilot.sock")
+CONFIG_PATH = os.path.expanduser("~/.config/fanpilot/settings.json")
+AUTOSTART_PATH = os.path.expanduser("~/.config/autostart/fanpilot.desktop")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+MIN_DUTY = 20
+TEMP_MIN = 20
+TEMP_MAX = 100
+HISTORY_LEN = 90
+
+PRESETS: Dict[str, List[Dict[str, int]]] = {
+    "Quiet": [{"temp": 45, "duty": 20}, {"temp": 55, "duty": 25}, {"temp": 65, "duty": 35},
+              {"temp": 75, "duty": 50}, {"temp": 85, "duty": 75}, {"temp": 92, "duty": 100}],
+    "Balanced": [{"temp": 40, "duty": 25}, {"temp": 55, "duty": 35}, {"temp": 65, "duty": 50},
+                 {"temp": 75, "duty": 65}, {"temp": 82, "duty": 85}, {"temp": 90, "duty": 100}],
+    "Cool": [{"temp": 40, "duty": 40}, {"temp": 55, "duty": 55}, {"temp": 65, "duty": 70},
+             {"temp": 72, "duty": 85}, {"temp": 80, "duty": 100}, {"temp": 90, "duty": 100}],
+}
+
+
+def is_autostart_enabled() -> bool:
+    return os.path.exists(AUTOSTART_PATH)
+
+
+def set_autostart_enabled(enabled: bool) -> None:
+    if enabled:
+        os.makedirs(os.path.dirname(AUTOSTART_PATH), exist_ok=True)
+        gui_bin = "/usr/local/bin/fanpilot-gui"
+        exec_cmd = f"{gui_bin} --minimized" if os.path.exists(gui_bin) else f"{sys.executable} {os.path.abspath(__file__)} --minimized"
+        icon_path = "/opt/fanpilot/logo.png" if os.path.exists("/opt/fanpilot/logo.png") else os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
+        content = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=FanPilot\n"
+            "Comment=Custom fan curves and fixed fan speed for ASUS laptops\n"
+            f"Exec={exec_cmd}\n"
+            f"Icon={icon_path}\n"
+            "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n"
+        )
+        with open(AUTOSTART_PATH, "w", encoding="utf-8") as f:
+            f.write(content)
+    else:
+        if os.path.exists(AUTOSTART_PATH):
+            try:
+                os.unlink(AUTOSTART_PATH)
+            except OSError:
+                pass
+
+
+def load_settings() -> Dict:
+    defaults = {
+        "mode": "curve",
+        "curve": [dict(p) for p in PRESETS["Balanced"]],
+        "fixed_duty": 60,
+        "keep_in_tray": True,
+    }
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            defaults.update(data)
+    except Exception:
+        pass
+    return defaults
+
+
+def save_settings(cfg: Dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+    except Exception:
+        pass
+
+
+def rpc(payload: Dict, timeout: float = 1.5) -> Optional[Dict]:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(SOCKET_PATH)
+            s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            buf = b""
+            while b"\n" not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            if buf:
+                return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+    except Exception:
+        return None
+    return None
+
+
+def temp_color(temp: Optional[float]) -> QColor:
+    if temp is None:
+        return QColor("#7c8aa0")
+    if temp < 60:
+        return QColor("#38bdf8")  # cool cyan-blue
+    if temp < 78:
+        return QColor("#f59e0b")  # warm amber
+    return QColor("#ef4444")      # hot red
+
+
+def make_temp_tray_icon(temp: Optional[float], active: bool) -> QIcon:
+    size = 64
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    bg = QColor("#0f172a") if not active else QColor("#1e293b")
+    border = temp_color(temp) if active else QColor("#475569")
+    p.setBrush(QBrush(bg))
+    p.setPen(QPen(border, 4))
+    p.drawRoundedRect(3, 3, size - 6, size - 6, 14, 14)
+
+    text = f"{int(round(temp))}" if temp is not None else "--"
+    font = QFont("Sans Serif", 24, QFont.Weight.Bold)
+    p.setFont(font)
+    p.setPen(temp_color(temp) if active else QColor("#cbd5e1"))
+    p.drawText(QRectF(0, 2, size, size - 2), Qt.AlignmentFlag.AlignCenter, text)
+    p.end()
+    return QIcon(pix)
+
+
+class Sparkline(QWidget):
+    def __init__(self, color: str = "#38bdf8", min_v: float = 0.0, max_v: float = 100.0):
+        super().__init__()
+        self.color = QColor(color)
+        self.min_v = min_v
+        self.max_v = max_v
+        self.values: Deque[float] = collections.deque(maxlen=HISTORY_LEN)
+        self.setMinimumHeight(34)
+
+    def push(self, val: Optional[float]) -> None:
+        if val is not None:
+            self.values.append(float(val))
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        if len(self.values) < 2:
+            p.setPen(QPen(QColor("#334155"), 1, Qt.PenStyle.DashLine))
+            p.drawLine(0, h - 4, w, h - 4)
+            return
+
+        span = max(1.0, self.max_v - self.min_v)
+        pts = []
+        n = len(self.values)
+        for i, v in enumerate(self.values):
+            x = (i / (HISTORY_LEN - 1)) * w + (HISTORY_LEN - n) / (HISTORY_LEN - 1) * w
+            y = h - 3 - max(0.0, min(1.0, (v - self.min_v) / span)) * (h - 6)
+            pts.append(QPointF(x, y))
+
+        path = QPainterPath()
+        path.moveTo(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+
+        fill = QPainterPath(path)
+        fill.lineTo(pts[-1].x(), h)
+        fill.lineTo(pts[0].x(), h)
+        fill.closeSubpath()
+
+        grad = QLinearGradient(0, 0, 0, h)
+        c1 = QColor(self.color)
+        c1.setAlpha(70)
+        c2 = QColor(self.color)
+        c2.setAlpha(0)
+        grad.setColorAt(0, c1)
+        grad.setColorAt(1, c2)
+        p.fillPath(fill, grad)
+
+        p.setPen(QPen(self.color, 2))
+        p.drawPath(path)
+
+
+class StatCard(QFrame):
+    def __init__(self, title: str, color: str, min_v: float = 0.0, max_v: float = 100.0):
+        super().__init__()
+        self.setObjectName("StatCard")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 8)
+        lay.setSpacing(2)
+
+        self.title_lbl = QLabel(title.upper())
+        self.title_lbl.setObjectName("CardTitle")
+        self.val_lbl = QLabel("--")
+        self.val_lbl.setObjectName("CardValue")
+        self.val_lbl.setStyleSheet(f"color: {color};")
+        self.spark = Sparkline(color, min_v, max_v)
+
+        lay.addWidget(self.title_lbl)
+        lay.addWidget(self.val_lbl)
+        lay.addWidget(self.spark)
+
+    def set_value(self, text: str, num: Optional[float]) -> None:
+        self.val_lbl.setText(text)
+        self.spark.push(num)
+
+
+class CurveEditor(QWidget):
+    curve_changed = pyqtSignal(list)
+
+    PAD_L = 44
+    PAD_R = 18
+    PAD_T = 18
+    PAD_B = 34
+
+    def __init__(self, points: List[Dict[str, int]]):
+        super().__init__()
+        self.points = [dict(p) for p in points]
+        self.live_temp: Optional[float] = None
+        self.live_duty: Optional[int] = None
+        self.drag_idx: Optional[int] = None
+        self.hover_idx: Optional[int] = None
+        self.setMinimumHeight(250)
+        self.setMouseTracking(True)
+
+    def set_points(self, points: List[Dict[str, int]]) -> None:
+        self.points = sorted([dict(p) for p in points], key=lambda x: x["temp"])
+        self.update()
+
+    def set_live(self, temp: Optional[float], duty: Optional[int]) -> None:
+        self.live_temp = temp
+        self.live_duty = duty
+        self.update()
+
+    def _plot_rect(self) -> QRectF:
+        return QRectF(
+            self.PAD_L,
+            self.PAD_T,
+            max(10.0, self.width() - self.PAD_L - self.PAD_R),
+            max(10.0, self.height() - self.PAD_T - self.PAD_B),
+        )
+
+    def _to_screen(self, temp: float, duty: float) -> QPointF:
+        r = self._plot_rect()
+        x = r.left() + ((temp - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) * r.width()
+        y = r.bottom() - (duty / 100.0) * r.height()
+        return QPointF(x, y)
+
+    def _from_screen(self, pt: QPointF) -> tuple[int, int]:
+        r = self._plot_rect()
+        t = TEMP_MIN + ((pt.x() - r.left()) / r.width()) * (TEMP_MAX - TEMP_MIN)
+        d = ((r.bottom() - pt.y()) / r.height()) * 100.0
+        return (
+            max(TEMP_MIN, min(TEMP_MAX, int(round(t)))),
+            max(MIN_DUTY, min(100, int(round(d)))),
+        )
+
+    def _nearest_point(self, pos: QPointF, radius: float = 16.0) -> Optional[int]:
+        best_i, best_d = None, radius
+        for i, p in enumerate(self.points):
+            sp = self._to_screen(p["temp"], p["duty"])
+            dist = ((pos.x() - sp.x()) ** 2 + (pos.y() - sp.y()) ** 2) ** 0.5
+            if dist <= best_d:
+                best_d = dist
+                best_i = i
+        return best_i
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_idx = self._nearest_point(event.position())
+            self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        if self.drag_idx is not None:
+            t, d = self._from_screen(pos)
+            # Keep strictly ordered relative to neighbors
+            lo = self.points[self.drag_idx - 1]["temp"] + 2 if self.drag_idx > 0 else TEMP_MIN
+            hi = self.points[self.drag_idx + 1]["temp"] - 2 if self.drag_idx < len(self.points) - 1 else TEMP_MAX
+            self.points[self.drag_idx]["temp"] = max(lo, min(hi, t))
+            self.points[self.drag_idx]["duty"] = d
+            self.update()
+            self.curve_changed.emit([dict(p) for p in self.points])
+        else:
+            idx = self._nearest_point(pos)
+            if idx != self.hover_idx:
+                self.hover_idx = idx
+                self.setCursor(Qt.CursorShape.OpenHandCursor if idx is not None else Qt.CursorShape.ArrowCursor)
+                self.update()
+
+    def mouseReleaseEvent(self, _event) -> None:
+        self.drag_idx = None
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = self._plot_rect()
+
+        # Background
+        p.setBrush(QColor("#0f172a"))
+        p.setPen(QPen(QColor("#1e293b"), 1))
+        p.drawRoundedRect(r, 8, 8)
+
+        # Grid + labels
+        p.setFont(QFont("Sans Serif", 9))
+        for d in range(20, 101, 20):
+            y = self._to_screen(TEMP_MIN, d).y()
+            p.setPen(QPen(QColor("#1e293b"), 1))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor("#64748b"))
+            p.drawText(QRectF(0, y - 8, self.PAD_L - 8, 16),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{d}%")
+
+        for t in range(20, 101, 10):
+            x = self._to_screen(t, 0).x()
+            p.setPen(QPen(QColor("#1e293b"), 1))
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+            p.setPen(QColor("#64748b"))
+            p.drawText(QRectF(x - 18, r.bottom() + 6, 36, 18),
+                       Qt.AlignmentFlag.AlignCenter, f"{t}°")
+
+        # Shade area below min duty (20%)
+        y20 = self._to_screen(TEMP_MIN, MIN_DUTY).y()
+        p.fillRect(QRectF(r.left(), y20, r.width(), r.bottom() - y20), QColor(239, 68, 68, 18))
+
+        if not self.points:
+            return
+
+        # Curve path (flat past both ends)
+        screen_pts = [self._to_screen(TEMP_MIN, self.points[0]["duty"])]
+        screen_pts += [self._to_screen(pt["temp"], pt["duty"]) for pt in self.points]
+        screen_pts.append(self._to_screen(TEMP_MAX, self.points[-1]["duty"]))
+
+        path = QPainterPath()
+        path.moveTo(screen_pts[0])
+        for sp in screen_pts[1:]:
+            path.lineTo(sp)
+
+        fill = QPainterPath(path)
+        fill.lineTo(r.right(), r.bottom())
+        fill.lineTo(r.left(), r.bottom())
+        fill.closeSubpath()
+
+        grad = QLinearGradient(0, r.top(), 0, r.bottom())
+        grad.setColorAt(0, QColor(56, 189, 248, 85))
+        grad.setColorAt(1, QColor(56, 189, 248, 5))
+        p.fillPath(fill, grad)
+
+        p.setPen(QPen(QColor("#38bdf8"), 2.5))
+        p.drawPath(path)
+
+        # Live temperature crosshair
+        if self.live_temp is not None:
+            lt = max(TEMP_MIN, min(TEMP_MAX, self.live_temp))
+            lx = self._to_screen(lt, 0).x()
+            p.setPen(QPen(QColor(245, 158, 11, 160), 1.5, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(lx, r.top()), QPointF(lx, r.bottom()))
+            if self.live_duty is not None:
+                lp = self._to_screen(lt, self.live_duty)
+                p.setBrush(QColor("#f59e0b"))
+                p.setPen(QPen(QColor("#0f172a"), 2))
+                p.drawEllipse(lp, 6, 6)
+
+        # Control points
+        for i, pt in enumerate(self.points):
+            sp = self._to_screen(pt["temp"], pt["duty"])
+            active = i in (self.drag_idx, self.hover_idx)
+            rad = 8 if active else 6
+            p.setBrush(QColor("#ffffff") if active else QColor("#38bdf8"))
+            p.setPen(QPen(QColor("#0f172a"), 2))
+            p.drawEllipse(sp, rad, rad)
+            if active:
+                lbl = f"{pt['temp']}°C → {pt['duty']}%"
+                p.setFont(QFont("Sans Serif", 9, QFont.Weight.Bold))
+                p.setPen(QColor("#f8fafc"))
+                tx = min(r.right() - 88, max(r.left() + 4, sp.x() - 40))
+                ty = max(r.top() + 14, sp.y() - 14)
+                p.drawText(QPointF(tx, ty), lbl)
+
+
+class FanPilotWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.cfg = load_settings()
+        self.enabled = False  # Safe default: starts OFF on launch
+        self.quitting = False
+        self.last_status: Optional[Dict] = None
+
+        self.setWindowTitle("FanPilot")
+        self.setMinimumSize(760, 620)
+        self.resize(820, 660)
+
+        logo_path = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
+        if os.path.exists(logo_path):
+            self.setWindowIcon(QIcon(logo_path))
+
+        self._build_ui()
+        self._apply_style()
+        self._build_tray()
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+        self._tick()
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(14)
+
+        # Header
+        hdr = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        title = QLabel("FanPilot")
+        title.setObjectName("AppTitle")
+        subtitle = QLabel("ASUS direct EC fan control for Linux")
+        subtitle.setObjectName("AppSubtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        hdr.addLayout(title_box)
+        hdr.addStretch()
+
+        self.toggle_btn = QPushButton("Fan control: OFF")
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setObjectName("ToggleBtn")
+        self.toggle_btn.clicked.connect(self._on_toggle)
+        hdr.addWidget(self.toggle_btn)
+        root.addLayout(hdr)
+
+        # Stat cards row
+        cards = QHBoxLayout()
+        cards.setSpacing(10)
+        self.card_cpu = StatCard("CPU Temp", "#38bdf8", 30, 100)
+        self.card_gpu = StatCard("GPU Temp", "#a78bfa", 30, 100)
+        self.card_pwr = StatCard("CPU Power", "#f59e0b", 0, 100)
+        self.card_f0 = StatCard("CPU Fan", "#34d399", 0, 6500)
+        self.card_f1 = StatCard("GPU Fan", "#34d399", 0, 6500)
+        for c in (self.card_cpu, self.card_gpu, self.card_pwr, self.card_f0, self.card_f1):
+            cards.addWidget(c)
+        root.addLayout(cards)
+
+        # Mode switch bar
+        mode_bar = QHBoxLayout()
+        self.btn_mode_curve = QPushButton("Fan curve")
+        self.btn_mode_fixed = QPushButton("Fixed speed")
+        for b in (self.btn_mode_curve, self.btn_mode_fixed):
+            b.setCheckable(True)
+            b.setObjectName("ModeTab")
+        self.btn_mode_curve.clicked.connect(lambda: self._set_mode("curve"))
+        self.btn_mode_fixed.clicked.connect(lambda: self._set_mode("fixed"))
+        mode_bar.addWidget(self.btn_mode_curve)
+        mode_bar.addWidget(self.btn_mode_fixed)
+        mode_bar.addStretch()
+        root.addLayout(mode_bar)
+
+        # Panel stack
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        panel_lay = QVBoxLayout(panel)
+        panel_lay.setContentsMargins(16, 14, 16, 14)
+
+        self.stack = QStackedWidget()
+        panel_lay.addWidget(self.stack)
+        root.addWidget(panel, 1)
+
+        # Page 0: Curve editor
+        curve_page = QWidget()
+        c_lay = QVBoxLayout(curve_page)
+        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setSpacing(10)
+
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("Presets:"))
+        for name in ("Quiet", "Balanced", "Cool"):
+            pb = QPushButton(name)
+            pb.setObjectName("PresetBtn")
+            pb.clicked.connect(lambda _checked=False, n=name: self._apply_preset(n))
+            preset_row.addWidget(pb)
+        preset_row.addStretch()
+        hint = QLabel("Drag points to customize • Minimum 20%")
+        hint.setObjectName("MutedText")
+        preset_row.addWidget(hint)
+        c_lay.addLayout(preset_row)
+
+        self.editor = CurveEditor(self.cfg["curve"])
+        self.editor.curve_changed.connect(self._on_curve_changed)
+        c_lay.addWidget(self.editor, 1)
+        self.stack.addWidget(curve_page)
+
+        # Page 1: Fixed speed
+        fixed_page = QWidget()
+        f_lay = QVBoxLayout(fixed_page)
+        f_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_lay.setSpacing(18)
+
+        self.fixed_lbl = QLabel(f"{self.cfg['fixed_duty']}%")
+        self.fixed_lbl.setObjectName("FixedBig")
+        self.fixed_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_lay.addWidget(self.fixed_lbl)
+
+        slider_row = QHBoxLayout()
+        btn_minus = QPushButton("−")
+        btn_minus.setObjectName("StepBtn")
+        btn_minus.clicked.connect(lambda: self.slider.setValue(self.slider.value() - 5))
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(MIN_DUTY, 100)
+        self.slider.setValue(int(self.cfg["fixed_duty"]))
+        self.slider.valueChanged.connect(self._on_fixed_changed)
+        btn_plus = QPushButton("+")
+        btn_plus.setObjectName("StepBtn")
+        btn_plus.clicked.connect(lambda: self.slider.setValue(self.slider.value() + 5))
+        slider_row.addWidget(btn_minus)
+        slider_row.addWidget(self.slider, 1)
+        slider_row.addWidget(btn_plus)
+        f_lay.addLayout(slider_row)
+
+        fixed_note = QLabel("Sets both fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
+        fixed_note.setObjectName("MutedText")
+        fixed_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_lay.addWidget(fixed_note)
+        self.stack.addWidget(fixed_page)
+
+        # Footer
+        ftr = QHBoxLayout()
+        self.status_lbl = QLabel("Connecting to fanpilotd...")
+        self.status_lbl.setObjectName("MutedText")
+        ftr.addWidget(self.status_lbl)
+        ftr.addStretch()
+
+        self.autostart_chk = QCheckBox("Start at login")
+        self.autostart_chk.setChecked(is_autostart_enabled())
+        self.autostart_chk.stateChanged.connect(self._on_autostart_chk)
+        ftr.addWidget(self.autostart_chk)
+
+        self.tray_chk = QCheckBox("Keep running in tray when closed")
+        self.tray_chk.setChecked(bool(self.cfg.get("keep_in_tray", True)))
+        self.tray_chk.stateChanged.connect(self._on_tray_chk)
+        ftr.addWidget(self.tray_chk)
+        root.addLayout(ftr)
+
+        self._set_mode(self.cfg.get("mode", "curve"), push=False)
+
+    def _apply_style(self) -> None:
+        self.setStyleSheet("""
+            QMainWindow, QWidget {
+                background-color: #0b1120;
+                color: #e2e8f0;
+                font-family: "Inter", "Segoe UI", "Sans Serif";
+            }
+            #AppTitle { font-size: 22px; font-weight: 700; color: #f8fafc; }
+            #AppSubtitle { font-size: 12px; color: #94a3b8; }
+            #MutedText { font-size: 12px; color: #64748b; }
+            #StatCard {
+                background-color: #111a2e;
+                border: 1px solid #1e293b;
+                border-radius: 10px;
+            }
+            #CardTitle { font-size: 10px; font-weight: 600; color: #94a3b8; letter-spacing: 1px; }
+            #CardValue { font-size: 19px; font-weight: 700; }
+            #Panel {
+                background-color: #111a2e;
+                border: 1px solid #1e293b;
+                border-radius: 12px;
+            }
+            #ToggleBtn {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 10px;
+                padding: 10px 18px;
+                font-size: 13px;
+                font-weight: 600;
+                color: #cbd5e1;
+            }
+            #ToggleBtn:checked {
+                background-color: #0284c7;
+                border-color: #38bdf8;
+                color: #ffffff;
+            }
+            #ModeTab {
+                background-color: transparent;
+                border: 1px solid #1e293b;
+                border-radius: 8px;
+                padding: 7px 16px;
+                color: #94a3b8;
+                font-weight: 600;
+            }
+            #ModeTab:checked {
+                background-color: #1e293b;
+                border-color: #38bdf8;
+                color: #f8fafc;
+            }
+            #PresetBtn {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 7px;
+                padding: 5px 12px;
+                color: #e2e8f0;
+                font-size: 12px;
+            }
+            #PresetBtn:hover { border-color: #38bdf8; }
+            #FixedBig { font-size: 56px; font-weight: 700; color: #38bdf8; }
+            #StepBtn {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 8px;
+                width: 40px;
+                height: 36px;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            #StepBtn:hover { border-color: #38bdf8; }
+            QSlider::groove:horizontal {
+                height: 8px;
+                background: #1e293b;
+                border-radius: 4px;
+            }
+            QSlider::sub-page:horizontal {
+                background: #38bdf8;
+                border-radius: 4px;
+            }
+            QSlider::handle:horizontal {
+                width: 20px;
+                height: 20px;
+                margin: -6px 0;
+                border-radius: 10px;
+                background: #f8fafc;
+                border: 2px solid #38bdf8;
+            }
+        """)
+
+    def _build_tray(self) -> None:
+        self.tray = QSystemTrayIcon(make_temp_tray_icon(None, False), self)
+        self.tray.setToolTip("FanPilot")
+        menu = QMenu()
+
+        act_show = QAction("Open FanPilot", self)
+        act_show.triggered.connect(self._show_window)
+        menu.addAction(act_show)
+
+        self.act_toggle = QAction("Enable Fan Control", self)
+        self.act_toggle.setCheckable(True)
+        self.act_toggle.triggered.connect(self._tray_toggle)
+        menu.addAction(self.act_toggle)
+
+        menu.addSeparator()
+        for name in ("Quiet", "Balanced", "Cool"):
+            a = QAction(f"Preset: {name}", self)
+            a.triggered.connect(lambda _c=False, n=name: self._tray_preset(n))
+            menu.addAction(a)
+
+        a_max = QAction("Fixed 100% (Max Cooling)", self)
+        a_max.triggered.connect(self._tray_max)
+        menu.addAction(a_max)
+
+        menu.addSeparator()
+        act_quit = QAction("Quit (restore EC auto)", self)
+        act_quit.triggered.connect(self._quit_app)
+        menu.addAction(act_quit)
+
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            if self.isVisible():
+                self.hide()
+            else:
+                self._show_window()
+
+    def _on_autostart_chk(self) -> None:
+        set_autostart_enabled(self.autostart_chk.isChecked())
+
+    def _on_tray_chk(self) -> None:
+        self.cfg["keep_in_tray"] = self.tray_chk.isChecked()
+        save_settings(self.cfg)
+
+    def _on_toggle(self) -> None:
+        self.enabled = self.toggle_btn.isChecked()
+        self.toggle_btn.setText("Fan control: ON" if self.enabled else "Fan control: OFF")
+        self.act_toggle.setChecked(self.enabled)
+        self._push_config()
+
+    def _tray_toggle(self) -> None:
+        self.enabled = self.act_toggle.isChecked()
+        self.toggle_btn.setChecked(self.enabled)
+        self.toggle_btn.setText("Fan control: ON" if self.enabled else "Fan control: OFF")
+        self._push_config()
+
+    def _tray_preset(self, name: str) -> None:
+        self._apply_preset(name)
+        if not self.enabled:
+            self.toggle_btn.setChecked(True)
+            self._on_toggle()
+
+    def _tray_max(self) -> None:
+        self.slider.setValue(100)
+        self._set_mode("fixed")
+        if not self.enabled:
+            self.toggle_btn.setChecked(True)
+            self._on_toggle()
+
+    def _set_mode(self, mode: str, push: bool = True) -> None:
+        mode = "fixed" if mode == "fixed" else "curve"
+        self.cfg["mode"] = mode
+        self.btn_mode_curve.setChecked(mode == "curve")
+        self.btn_mode_fixed.setChecked(mode == "fixed")
+        self.stack.setCurrentIndex(1 if mode == "fixed" else 0)
+        save_settings(self.cfg)
+        if push:
+            self._push_config()
+
+    def _apply_preset(self, name: str) -> None:
+        pts = [dict(p) for p in PRESETS[name]]
+        self.cfg["curve"] = pts
+        self.editor.set_points(pts)
+        self._set_mode("curve", push=False)
+        save_settings(self.cfg)
+        self._push_config()
+
+    def _on_curve_changed(self, pts: List[Dict[str, int]]) -> None:
+        self.cfg["curve"] = pts
+        save_settings(self.cfg)
+        if self.enabled and self.cfg["mode"] == "curve":
+            self._push_config()
+
+    def _on_fixed_changed(self, val: int) -> None:
+        self.cfg["fixed_duty"] = val
+        self.fixed_lbl.setText(f"{val}%")
+        save_settings(self.cfg)
+        if self.enabled and self.cfg["mode"] == "fixed":
+            self._push_config()
+
+    def _push_config(self) -> None:
+        rpc({
+            "cmd": "configure",
+            "enabled": self.enabled,
+            "mode": self.cfg["mode"],
+            "fixed_duty": self.cfg["fixed_duty"],
+            "curve": self.cfg["curve"],
+        })
+
+    def _tick(self) -> None:
+        st = rpc({"cmd": "status", "heartbeat": self.enabled})
+        if st is None:
+            self.status_lbl.setText("Daemon not running (start fanpilotd: sudo systemctl start fanpilotd)")
+            self.tray.setIcon(make_temp_tray_icon(None, False))
+            self.tray.setToolTip("FanPilot — daemon offline")
+            return
+
+        self.last_status = st
+        cpu = st.get("cpu_temp")
+        gpu = st.get("gpu_temp")
+        pwr = st.get("cpu_power")
+        rpms = st.get("rpms") or []
+        target = st.get("target_duty")
+
+        self.card_cpu.set_value(f"{cpu:.0f} °C" if cpu is not None else "--", cpu)
+        self.card_gpu.set_value(f"{gpu:.0f} °C" if gpu is not None else "n/a", gpu)
+        self.card_pwr.set_value(f"{pwr:.1f} W" if pwr is not None else "--", pwr)
+        self.card_f0.set_value(f"{rpms[0]}" if len(rpms) > 0 else "--", rpms[0] if len(rpms) > 0 else None)
+        self.card_f1.set_value(f"{rpms[1]}" if len(rpms) > 1 else "--", rpms[1] if len(rpms) > 1 else None)
+
+        temps = [t for t in (cpu, gpu) if t is not None]
+        hot = max(temps) if temps else None
+        self.editor.set_live(hot, target)
+
+        if st.get("ok"):
+            state = f"Active ({target}%)" if st.get("active") else "Auto (EC firmware)"
+            self.status_lbl.setText(
+                f"{state} • HealthyTable v{st.get('table_version')} • {st.get('fan_count')} fans"
+            )
+        else:
+            self.status_lbl.setText(f"EC error: {st.get('error')}")
+
+        self.tray.setIcon(make_temp_tray_icon(cpu, bool(st.get("active"))))
+        rpm_tip = " / ".join(f"{r}" for r in rpms) if rpms else "--"
+        self.tray.setToolTip(f"FanPilot • CPU {cpu}°C • {rpm_tip} RPM")
+
+    def closeEvent(self, event) -> None:
+        if not self.quitting and self.tray_chk.isChecked() and self.tray.isVisible():
+            event.ignore()
+            self.hide()
+            return
+        rpc({"cmd": "release"})
+        event.accept()
+
+    def _quit_app(self) -> None:
+        self.quitting = True
+        rpc({"cmd": "release"})
+        self.tray.hide()
+        QApplication.quit()
+
+
+def main() -> int:
+    minimized = "--minimized" in sys.argv
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    win = FanPilotWindow()
+    if not minimized:
+        win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
