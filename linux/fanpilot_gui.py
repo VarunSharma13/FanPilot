@@ -39,6 +39,7 @@ try:
         QCheckBox,
         QComboBox,
         QFrame,
+        QGraphicsDropShadowEffect,
         QHBoxLayout,
         QLabel,
         QMainWindow,
@@ -69,6 +70,7 @@ except ImportError:
         QCheckBox,
         QComboBox,
         QFrame,
+        QGraphicsDropShadowEffect,
         QHBoxLayout,
         QLabel,
         QMainWindow,
@@ -209,6 +211,19 @@ def rpc(payload: Dict, timeout: float = 1.5) -> Optional[Dict]:
     except Exception:
         return None
     return None
+
+
+def set_glow(widget: QWidget, active: bool, color: str = "#38bdf8", blur: float = 20.0, alpha: int = 190) -> None:
+    if active:
+        eff = QGraphicsDropShadowEffect(widget)
+        c = QColor(color)
+        c.setAlpha(alpha)
+        eff.setColor(c)
+        eff.setBlurRadius(blur)
+        eff.setOffset(0, 0)
+        widget.setGraphicsEffect(eff)
+    else:
+        widget.setGraphicsEffect(None)
 
 
 def temp_color(temp: Optional[float]) -> QColor:
@@ -360,7 +375,7 @@ class CurveEditor(QWidget):
         self.live_duty: Optional[int] = None
         self.drag_idx: Optional[int] = None
         self.hover_idx: Optional[int] = None
-        self.setMinimumHeight(250)
+        self.setMinimumHeight(220)
         self.setMouseTracking(True)
 
     def set_min_duty(self, min_duty: int) -> None:
@@ -588,8 +603,8 @@ class FanPilotWindow(QMainWindow):
         self.fan_cards: List[StatCard] = []
 
         self.setWindowTitle("FanPilot")
-        self.setMinimumSize(760, 620)
-        self.resize(820, 660)
+        self.setMinimumSize(760, 640)
+        self.resize(820, 680)
 
         logo_path = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
         if os.path.exists(logo_path):
@@ -882,16 +897,21 @@ class FanPilotWindow(QMainWindow):
             #ToggleBtn {
                 background-color: #162036;
                 border: 1px solid #334155;
-                border-radius: 18px;
-                padding: 9px 20px;
+                border-radius: 19px;
+                padding: 9px 22px;
+                min-width: 148px;
                 font-size: 13px;
                 font-weight: 700;
                 color: #cbd5e1;
             }
             #ToggleBtn:hover { border-color: #475569; }
             #ToggleBtn:checked {
-                background-color: #0284c7;
-                border-color: #38bdf8;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284c7, stop:1 #0ea5e9);
+                border: 2px solid #7dd3fc;
+                border-radius: 21px;
+                padding: 10px 26px;
+                min-width: 156px;
+                font-size: 14px;
                 color: #ffffff;
             }
             #ModeTab {
@@ -904,9 +924,11 @@ class FanPilotWindow(QMainWindow):
             }
             #ModeTab:hover { color: #e2e8f0; border-color: #334155; }
             #ModeTab:checked {
-                background-color: #162036;
-                border-color: #38bdf8;
-                color: #f8fafc;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0c3556, stop:1 #0f4c75);
+                border: 2px solid #38bdf8;
+                padding: 8px 20px;
+                color: #ffffff;
+                font-weight: 700;
             }
             #SensorCombo {
                 background-color: #162036;
@@ -944,17 +966,24 @@ class FanPilotWindow(QMainWindow):
                 font-weight: 700;
             }
             #StepBtn:hover { border-color: #38bdf8; background-color: #1c2a44; }
-            QCheckBox { spacing: 7px; font-size: 12px; color: #cbd5e1; }
+            QCheckBox { spacing: 8px; font-size: 12px; color: #94a3b8; }
+            QCheckBox:checked { color: #f8fafc; font-weight: 600; }
             QCheckBox::indicator {
                 width: 15px;
                 height: 15px;
                 border-radius: 4px;
-                border: 1px solid #475569;
+                border: 1.5px solid #475569;
                 background-color: #0b1220;
             }
-            QCheckBox::indicator:checked {
-                background-color: #0284c7;
+            QCheckBox::indicator:hover {
                 border-color: #38bdf8;
+            }
+            QCheckBox::indicator:checked {
+                width: 17px;
+                height: 17px;
+                border-radius: 5px;
+                background: qradialgradient(cx:0.5, cy:0.5, radius:0.7, fx:0.5, fy:0.5, stop:0 #7dd3fc, stop:0.6 #0ea5e9, stop:1 #0284c7);
+                border: 2px solid #bae6fd;
             }
             QSlider::groove:horizontal {
                 height: 9px;
@@ -1083,12 +1112,16 @@ class FanPilotWindow(QMainWindow):
         self.sensor_combo.setVisible(not linked)
 
         for i, b in enumerate(self.fan_tab_btns):
-            b.setChecked(i == self.selected_fan)
+            active = i == self.selected_fan
+            b.setChecked(active)
+            set_glow(b, active, "#38bdf8", blur=14.0, alpha=160)
 
         tgt = self._active_target()
         mode = "fixed" if tgt.get("mode") == "fixed" else "curve"
         self.btn_mode_curve.setChecked(mode == "curve")
         self.btn_mode_fixed.setChecked(mode == "fixed")
+        set_glow(self.btn_mode_curve, mode == "curve", "#38bdf8", blur=16.0, alpha=170)
+        set_glow(self.btn_mode_fixed, mode == "fixed", "#38bdf8", blur=16.0, alpha=170)
         self.stack.setCurrentIndex(1 if mode == "fixed" else 0)
 
         self.editor.set_points(tgt["curve"])
@@ -1199,6 +1232,7 @@ class FanPilotWindow(QMainWindow):
     def _on_toggle(self) -> None:
         self.enabled = self.toggle_btn.isChecked()
         self.toggle_btn.setText("Fan control: ON" if self.enabled else "Fan control: OFF")
+        set_glow(self.toggle_btn, self.enabled, "#38bdf8", blur=24.0, alpha=210)
         self.act_toggle.setChecked(self.enabled)
         self._push_config()
 
@@ -1206,6 +1240,7 @@ class FanPilotWindow(QMainWindow):
         self.enabled = self.act_toggle.isChecked()
         self.toggle_btn.setChecked(self.enabled)
         self.toggle_btn.setText("Fan control: ON" if self.enabled else "Fan control: OFF")
+        set_glow(self.toggle_btn, self.enabled, "#38bdf8", blur=24.0, alpha=210)
         self._push_config()
 
     def _tray_preset(self, name: str) -> None:
@@ -1236,6 +1271,8 @@ class FanPilotWindow(QMainWindow):
         tgt["mode"] = mode
         self.btn_mode_curve.setChecked(mode == "curve")
         self.btn_mode_fixed.setChecked(mode == "fixed")
+        set_glow(self.btn_mode_curve, mode == "curve", "#38bdf8", blur=16.0, alpha=170)
+        set_glow(self.btn_mode_fixed, mode == "fixed", "#38bdf8", blur=16.0, alpha=170)
         self.stack.setCurrentIndex(1 if mode == "fixed" else 0)
         save_settings(self.cfg)
         if push:
