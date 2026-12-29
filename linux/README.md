@@ -1,5 +1,7 @@
 # FanPilot for Linux
 
+> **Experimental:** This Linux port is newly built, has only been tested on a single laptop model (**ASUS TUF Gaming F17 `FX706HCB`**), and may contain bugs. Please keep an eye on your temperatures and fan RPMs, and report any issues you encounter.
+
 Custom fan curves and fixed fan speed control for ASUS laptops on Linux — **no `AsusWinIO64.dll` or Windows drivers required**.
 
 Includes:
