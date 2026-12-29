@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FanPilot
+GenericName=Laptop Fan Control
+Comment=Custom fan curves and fixed fan speed for ASUS laptops
+Exec=/usr/local/bin/fanpilot-gui
+Icon=/opt/fanpilot/logo.png
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+StartupWMClass=FanPilot

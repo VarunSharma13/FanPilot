@@ -60,6 +60,10 @@ The settings panel lets you keep FanPilot running in the tray when you close the
 
 FanPilot doesn't work on laptops from other brands. It checks and tells you.
 
+## Linux
+
+A native Linux port (`fanpilotd` systemd daemon + unprivileged Qt6 GUI/tray + CLI + one-command installer) lives in [`linux/`](linux/README.md). It talks directly to the ASUS HealthyTable EC ports (`0x25C`/`0x25D`) with no Windows drivers or proprietary DLLs required.
+
 ## Install
 
 1. Download **FanPilot Setup** from the [latest release](../../releases/latest) and run it.
