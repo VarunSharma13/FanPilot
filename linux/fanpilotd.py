@@ -42,8 +42,12 @@ TEMP_MIN = 20
 TEMP_MAX = 100
 MIN_POINTS = 2
 MAX_POINTS = 8
+FAN_STOP_SAFETY_TEMP = 65.0
+FAN_STOP_HYSTERESIS = 5.0
 
 PRESETS: Dict[str, List[Dict[str, int]]] = {
+    "0 dB": [{"temp": 45, "duty": 0}, {"temp": 52, "duty": 0}, {"temp": 58, "duty": 25},
+             {"temp": 68, "duty": 40}, {"temp": 78, "duty": 65}, {"temp": 88, "duty": 100}],
     "Quiet": [{"temp": 45, "duty": 20}, {"temp": 55, "duty": 25}, {"temp": 65, "duty": 35},
               {"temp": 75, "duty": 50}, {"temp": 85, "duty": 75}, {"temp": 92, "duty": 100}],
     "Balanced": [{"temp": 40, "duty": 25}, {"temp": 55, "duty": 35}, {"temp": 65, "duty": 50},
@@ -53,7 +57,7 @@ PRESETS: Dict[str, List[Dict[str, int]]] = {
 }
 
 
-def sanitize_curve(raw_pts) -> List[Dict[str, int]]:
+def sanitize_curve(raw_pts, min_duty: int = MIN_PERCENT) -> List[Dict[str, int]]:
     if not isinstance(raw_pts, list):
         return [dict(p) for p in PRESETS["Balanced"]]
     pts = []
@@ -62,7 +66,7 @@ def sanitize_curve(raw_pts) -> List[Dict[str, int]]:
             continue
         try:
             t = max(TEMP_MIN, min(TEMP_MAX, int(round(float(item["temp"])))))
-            d = max(MIN_PERCENT, min(100, int(round(float(item["duty"])))))
+            d = max(min_duty, min(100, int(round(float(item["duty"])))))
             pts.append({"temp": t, "duty": d})
         except (KeyError, TypeError, ValueError):
             continue
@@ -112,6 +116,9 @@ class FanDaemon:
         self.mode = "curve"  # "curve" or "fixed"
         self.fixed_duty = 60
         self.hysteresis = 3
+        self.allow_fan_stop = False
+        self.fan_stop_safety = True
+        self.safety_override = False
         self.curve = [dict(p) for p in PRESETS["Balanced"]]
         self.keep_alive = False  # if True, don't expire lease when client disconnects
 
@@ -138,6 +145,9 @@ class FanDaemon:
             "mode": self.mode,
             "fixed_duty": self.fixed_duty,
             "hysteresis": self.hysteresis,
+            "allow_fan_stop": self.allow_fan_stop,
+            "fan_stop_safety": self.fan_stop_safety,
+            "safety_override": False,
             "curve": self.curve,
             "cpu_temp": None,
             "gpu_temp": None,
@@ -222,13 +232,15 @@ class FanDaemon:
 
                 active = False
                 target_duty: Optional[int] = None
+                min_allowed = 0 if self.allow_fan_stop else MIN_PERCENT
+                temps = [t for t in (cpu_t, gpu_t) if t is not None]
+                hot_now = max(temps) if temps else None
 
                 if self.enabled and self.ec_ok:
                     if self.mode == "fixed":
-                        target_duty = max(MIN_PERCENT, min(100, self.fixed_duty))
+                        target_duty = max(min_allowed, min(100, self.fixed_duty))
                         active = True
                     else:
-                        temps = [t for t in (cpu_t, gpu_t) if t is not None]
                         if not temps:
                             self.sensor_misses += 1
                             if self.sensor_misses >= 3:
@@ -236,20 +248,39 @@ class FanDaemon:
                                 self._release_locked()
                         else:
                             self.sensor_misses = 0
-                            hot = max(temps)
+                            hot = hot_now
+                            assert hot is not None
                             eval_temp = hot
+                            # Use stronger hysteresis (5°C) when cooling back into 0% to prevent fan hunting
+                            eff_hyst = max(self.hysteresis, int(FAN_STOP_HYSTERESIS)) if (
+                                self.allow_fan_stop and self.fan_stop_safety and self.last_applied_duty not in (None, 0)
+                            ) else self.hysteresis
                             if self.last_hot_temp is not None and hot < self.last_hot_temp:
-                                # Apply hysteresis when cooling down to avoid oscillation
-                                if (self.last_hot_temp - hot) < self.hysteresis:
+                                if (self.last_hot_temp - hot) < eff_hyst:
                                     eval_temp = self.last_hot_temp
                                 else:
                                     self.last_hot_temp = hot
                             else:
                                 self.last_hot_temp = hot
-                            target_duty = evaluate_curve(self.curve, eval_temp)
+                            target_duty = max(min_allowed, evaluate_curve(self.curve, eval_temp))
                             active = True
 
-                    if active and target_duty is not None:
+                    # Hard 65°C safety cutoff when target is 0% (unless user explicitly disabled it)
+                    if active and target_duty == 0 and self.fan_stop_safety:
+                        if hot_now is None or hot_now >= FAN_STOP_SAFETY_TEMP:
+                            self.safety_override = True
+                        elif self.safety_override and hot_now < (FAN_STOP_SAFETY_TEMP - FAN_STOP_HYSTERESIS):
+                            self.safety_override = False
+                    else:
+                        self.safety_override = False
+
+                    if active and self.safety_override:
+                        # Hand control back to EC firmware curve while hot
+                        if ec_mode == 1:
+                            self._release_locked()
+                            ec_mode = 0
+                        active = False
+                    elif active and target_duty is not None:
                         reassert = (
                             self.last_applied_duty is None
                             or ec_mode != 1
@@ -257,7 +288,7 @@ class FanDaemon:
                         )
                         if reassert or target_duty != self.last_applied_duty:
                             try:
-                                self.ec.set_all_percent(target_duty, reassert_mode=reassert)
+                                self.ec.set_all_percent(target_duty, reassert_mode=reassert, min_percent=min_allowed)
                                 self.last_applied_duty = target_duty
                                 ec_mode = 1
                             except Exception as ex:
@@ -265,8 +296,11 @@ class FanDaemon:
                                 self.ec_error = f"EC write error: {ex}"
                                 active = False
                 elif not self.enabled and self.ec_ok and ec_mode == 1:
+                    self.safety_override = False
                     self._release_locked()
                     ec_mode = 0
+                else:
+                    self.safety_override = False
 
                 self.status = {
                     "ok": self.ec_ok,
@@ -280,6 +314,9 @@ class FanDaemon:
                     "mode": self.mode,
                     "fixed_duty": self.fixed_duty,
                     "hysteresis": self.hysteresis,
+                    "allow_fan_stop": self.allow_fan_stop,
+                    "fan_stop_safety": self.fan_stop_safety,
+                    "safety_override": self.safety_override,
                     "curve": [dict(p) for p in self.curve],
                     "cpu_temp": round(cpu_t, 1) if cpu_t is not None else None,
                     "gpu_temp": round(gpu_t, 1) if gpu_t is not None else None,
@@ -314,27 +351,42 @@ class FanDaemon:
                     self.enabled = bool(req["enabled"])
                 if "keep_alive" in req:
                     self.keep_alive = bool(req["keep_alive"])
+                if "allow_fan_stop" in req:
+                    self.allow_fan_stop = bool(req["allow_fan_stop"])
+                    if not self.allow_fan_stop:
+                        self.fan_stop_safety = True
+                        self.safety_override = False
+                if "fan_stop_safety" in req:
+                    self.fan_stop_safety = bool(req["fan_stop_safety"]) if self.allow_fan_stop else True
+                    if not self.fan_stop_safety:
+                        self.safety_override = False
+                min_allowed = 0 if self.allow_fan_stop else MIN_PERCENT
                 if req.get("mode") in ("curve", "fixed"):
                     self.mode = req["mode"]
                 if "fixed_duty" in req:
                     try:
-                        self.fixed_duty = max(MIN_PERCENT, min(100, int(round(float(req["fixed_duty"])))))
+                        self.fixed_duty = max(min_allowed, min(100, int(round(float(req["fixed_duty"])))))
                     except (TypeError, ValueError):
                         pass
+                else:
+                    self.fixed_duty = max(min_allowed, self.fixed_duty)
                 if "hysteresis" in req:
                     try:
                         self.hysteresis = max(0, min(10, int(round(float(req["hysteresis"])))))
                     except (TypeError, ValueError):
                         pass
                 if "curve" in req:
-                    self.curve = sanitize_curve(req["curve"])
+                    self.curve = sanitize_curve(req["curve"], min_duty=min_allowed)
                     self.last_hot_temp = None
+                else:
+                    self.curve = sanitize_curve(self.curve, min_duty=min_allowed)
                 if "preset" in req and req["preset"] in PRESETS:
-                    self.curve = [dict(p) for p in PRESETS[req["preset"]]]
+                    self.curve = sanitize_curve(PRESETS[req["preset"]], min_duty=min_allowed)
                     self.mode = "curve"
                     self.last_hot_temp = None
 
                 if was_enabled and not self.enabled:
+                    self.safety_override = False
                     self._release_locked()
                 elif self.enabled and self.ec_ok:
                     # Force immediate apply on next tick

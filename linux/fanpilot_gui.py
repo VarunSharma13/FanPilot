@@ -90,6 +90,8 @@ TEMP_MAX = 100
 HISTORY_LEN = 90
 
 PRESETS: Dict[str, List[Dict[str, int]]] = {
+    "0 dB": [{"temp": 45, "duty": 0}, {"temp": 52, "duty": 0}, {"temp": 58, "duty": 25},
+             {"temp": 68, "duty": 40}, {"temp": 78, "duty": 65}, {"temp": 88, "duty": 100}],
     "Quiet": [{"temp": 45, "duty": 20}, {"temp": 55, "duty": 25}, {"temp": 65, "duty": 35},
               {"temp": 75, "duty": 50}, {"temp": 85, "duty": 75}, {"temp": 92, "duty": 100}],
     "Balanced": [{"temp": 40, "duty": 25}, {"temp": 55, "duty": 35}, {"temp": 65, "duty": 50},
@@ -135,6 +137,8 @@ def load_settings() -> Dict:
         "curve": [dict(p) for p in PRESETS["Balanced"]],
         "fixed_duty": 60,
         "keep_in_tray": True,
+        "allow_fan_stop": False,
+        "fan_stop_safety": True,
     }
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -292,15 +296,27 @@ class CurveEditor(QWidget):
     PAD_T = 18
     PAD_B = 34
 
-    def __init__(self, points: List[Dict[str, int]]):
+    def __init__(self, points: List[Dict[str, int]], min_duty: int = MIN_DUTY):
         super().__init__()
         self.points = [dict(p) for p in points]
+        self.min_duty = min_duty
         self.live_temp: Optional[float] = None
         self.live_duty: Optional[int] = None
         self.drag_idx: Optional[int] = None
         self.hover_idx: Optional[int] = None
         self.setMinimumHeight(250)
         self.setMouseTracking(True)
+
+    def set_min_duty(self, min_duty: int) -> None:
+        self.min_duty = min_duty
+        changed = False
+        for pt in self.points:
+            if pt["duty"] < min_duty:
+                pt["duty"] = min_duty
+                changed = True
+        self.update()
+        if changed:
+            self.curve_changed.emit([dict(p) for p in self.points])
 
     def set_points(self, points: List[Dict[str, int]]) -> None:
         self.points = sorted([dict(p) for p in points], key=lambda x: x["temp"])
@@ -331,7 +347,7 @@ class CurveEditor(QWidget):
         d = ((r.bottom() - pt.y()) / r.height()) * 100.0
         return (
             max(TEMP_MIN, min(TEMP_MAX, int(round(t)))),
-            max(MIN_DUTY, min(100, int(round(d)))),
+            max(self.min_duty, min(100, int(round(d)))),
         )
 
     def _nearest_point(self, pos: QPointF, radius: float = 16.0) -> Optional[int]:
@@ -383,7 +399,7 @@ class CurveEditor(QWidget):
 
         # Grid + labels
         p.setFont(QFont("Sans Serif", 9))
-        for d in range(20, 101, 20):
+        for d in range(0 if self.min_duty == 0 else 20, 101, 20):
             y = self._to_screen(TEMP_MIN, d).y()
             p.setPen(QPen(QColor("#1e293b"), 1))
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
@@ -399,9 +415,10 @@ class CurveEditor(QWidget):
             p.drawText(QRectF(x - 18, r.bottom() + 6, 36, 18),
                        Qt.AlignmentFlag.AlignCenter, f"{t}°")
 
-        # Shade area below min duty (20%)
-        y20 = self._to_screen(TEMP_MIN, MIN_DUTY).y()
-        p.fillRect(QRectF(r.left(), y20, r.width(), r.bottom() - y20), QColor(239, 68, 68, 18))
+        # Shade area below min duty when fan stop is disabled
+        if self.min_duty > 0:
+            y_min = self._to_screen(TEMP_MIN, self.min_duty).y()
+            p.fillRect(QRectF(r.left(), y_min, r.width(), r.bottom() - y_min), QColor(239, 68, 68, 18))
 
         if not self.points:
             return
@@ -555,18 +572,23 @@ class FanPilotWindow(QMainWindow):
 
         preset_row = QHBoxLayout()
         preset_row.addWidget(QLabel("Presets:"))
+        self.btn_preset_0db = QPushButton("0 dB")
+        self.btn_preset_0db.setObjectName("PresetBtn")
+        self.btn_preset_0db.clicked.connect(lambda: self._apply_preset("0 dB"))
+        preset_row.addWidget(self.btn_preset_0db)
         for name in ("Quiet", "Balanced", "Cool"):
             pb = QPushButton(name)
             pb.setObjectName("PresetBtn")
             pb.clicked.connect(lambda _checked=False, n=name: self._apply_preset(n))
             preset_row.addWidget(pb)
         preset_row.addStretch()
-        hint = QLabel("Drag points to customize • Minimum 20%")
-        hint.setObjectName("MutedText")
-        preset_row.addWidget(hint)
+        self.curve_hint = QLabel("Drag points to customize • Minimum 20%")
+        self.curve_hint.setObjectName("MutedText")
+        preset_row.addWidget(self.curve_hint)
         c_lay.addLayout(preset_row)
 
-        self.editor = CurveEditor(self.cfg["curve"])
+        min_d = 0 if self.cfg.get("allow_fan_stop", False) else MIN_DUTY
+        self.editor = CurveEditor(self.cfg["curve"], min_duty=min_d)
         self.editor.curve_changed.connect(self._on_curve_changed)
         c_lay.addWidget(self.editor, 1)
         self.stack.addWidget(curve_page)
@@ -587,8 +609,8 @@ class FanPilotWindow(QMainWindow):
         btn_minus.setObjectName("StepBtn")
         btn_minus.clicked.connect(lambda: self.slider.setValue(self.slider.value() - 5))
         self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(MIN_DUTY, 100)
-        self.slider.setValue(int(self.cfg["fixed_duty"]))
+        self.slider.setRange(min_d, 100)
+        self.slider.setValue(max(min_d, int(self.cfg["fixed_duty"])))
         self.slider.valueChanged.connect(self._on_fixed_changed)
         btn_plus = QPushButton("+")
         btn_plus.setObjectName("StepBtn")
@@ -598,11 +620,30 @@ class FanPilotWindow(QMainWindow):
         slider_row.addWidget(btn_plus)
         f_lay.addLayout(slider_row)
 
-        fixed_note = QLabel("Sets both fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
-        fixed_note.setObjectName("MutedText")
-        fixed_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        f_lay.addWidget(fixed_note)
+        self.fixed_note = QLabel("Sets both fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
+        self.fixed_note.setObjectName("MutedText")
+        self.fixed_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_lay.addWidget(self.fixed_note)
         self.stack.addWidget(fixed_page)
+
+        # Fan Stop options bar
+        fs_row = QHBoxLayout()
+        fs_row.setSpacing(16)
+        self.fan_stop_chk = QCheckBox("Enable Fan Stop (0%)")
+        self.fan_stop_chk.setChecked(bool(self.cfg.get("allow_fan_stop", False)))
+        self.fan_stop_chk.stateChanged.connect(self._on_fan_stop_chk)
+        fs_row.addWidget(self.fan_stop_chk)
+
+        self.disable_cutoff_chk = QCheckBox("Disable 65°C safety cutoff (allow 0% at any temp)")
+        self.disable_cutoff_chk.setChecked(not bool(self.cfg.get("fan_stop_safety", True)))
+        self.disable_cutoff_chk.stateChanged.connect(self._on_disable_cutoff_chk)
+        fs_row.addWidget(self.disable_cutoff_chk)
+        fs_row.addStretch()
+        root.addLayout(fs_row)
+
+        self.safety_warn_lbl = QLabel("⚠ Safety cutoff disabled: 0% fan speed will stay stopped even above 65°C.")
+        self.safety_warn_lbl.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        root.addWidget(self.safety_warn_lbl)
 
         # Footer
         ftr = QHBoxLayout()
@@ -727,10 +768,17 @@ class FanPilotWindow(QMainWindow):
         menu.addAction(self.act_toggle)
 
         menu.addSeparator()
+        self.act_preset_0db = QAction("Preset: 0 dB", self)
+        self.act_preset_0db.triggered.connect(lambda: self._tray_preset("0 dB"))
+        menu.addAction(self.act_preset_0db)
         for name in ("Quiet", "Balanced", "Cool"):
             a = QAction(f"Preset: {name}", self)
             a.triggered.connect(lambda _c=False, n=name: self._tray_preset(n))
             menu.addAction(a)
+
+        self.act_fan_stop = QAction("Fixed 0% (Fan Stop)", self)
+        self.act_fan_stop.triggered.connect(self._tray_stop)
+        menu.addAction(self.act_fan_stop)
 
         a_max = QAction("Fixed 100% (Max Cooling)", self)
         a_max.triggered.connect(self._tray_max)
@@ -743,6 +791,7 @@ class FanPilotWindow(QMainWindow):
 
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
+        self._apply_fan_stop_ui()
         self.tray.show()
 
     def _show_window(self) -> None:
@@ -756,6 +805,58 @@ class FanPilotWindow(QMainWindow):
                 self.hide()
             else:
                 self._show_window()
+
+    def _apply_fan_stop_ui(self) -> None:
+        allow = bool(self.cfg.get("allow_fan_stop", False))
+        safety = bool(self.cfg.get("fan_stop_safety", True))
+        min_d = 0 if allow else MIN_DUTY
+
+        self.btn_preset_0db.setVisible(allow)
+        self.act_preset_0db.setVisible(allow)
+        self.act_fan_stop.setVisible(allow)
+        self.disable_cutoff_chk.setVisible(allow)
+        self.safety_warn_lbl.setVisible(allow and not safety)
+
+        self.curve_hint.setText(
+            "Drag points to customize • Minimum 0% (Fan Stop)" if allow
+            else "Drag points to customize • Minimum 20%"
+        )
+        self.editor.set_min_duty(min_d)
+        self.slider.setRange(min_d, 100)
+        if self.slider.value() < min_d:
+            self.slider.setValue(min_d)
+        self._update_fixed_note()
+
+    def _update_fixed_note(self) -> None:
+        if self.slider.value() == 0:
+            if self.cfg.get("fan_stop_safety", True):
+                self.fixed_note.setText("0% Fan Stop active. Safety cutoff hands fans back to EC auto at ≥65°C.")
+            else:
+                self.fixed_note.setText("⚠ 0% Fan Stop with safety cutoff DISABLED — fans stay stopped at all temps.")
+        else:
+            self.fixed_note.setText("Sets both fans to a constant speed. Closing or quitting hands fans back to ASUS firmware.")
+
+    def _on_fan_stop_chk(self) -> None:
+        allow = self.fan_stop_chk.isChecked()
+        self.cfg["allow_fan_stop"] = allow
+        if not allow:
+            self.cfg["fan_stop_safety"] = True
+            self.disable_cutoff_chk.blockSignals(True)
+            self.disable_cutoff_chk.setChecked(False)
+            self.disable_cutoff_chk.blockSignals(False)
+            self.cfg["fixed_duty"] = max(MIN_DUTY, int(self.cfg["fixed_duty"]))
+            self.cfg["curve"] = [
+                {"temp": p["temp"], "duty": max(MIN_DUTY, p["duty"])} for p in self.cfg["curve"]
+            ]
+        save_settings(self.cfg)
+        self._apply_fan_stop_ui()
+        self._push_config()
+
+    def _on_disable_cutoff_chk(self) -> None:
+        self.cfg["fan_stop_safety"] = not self.disable_cutoff_chk.isChecked()
+        save_settings(self.cfg)
+        self._apply_fan_stop_ui()
+        self._push_config()
 
     def _on_autostart_chk(self) -> None:
         set_autostart_enabled(self.autostart_chk.isChecked())
@@ -778,6 +879,15 @@ class FanPilotWindow(QMainWindow):
 
     def _tray_preset(self, name: str) -> None:
         self._apply_preset(name)
+        if not self.enabled:
+            self.toggle_btn.setChecked(True)
+            self._on_toggle()
+
+    def _tray_stop(self) -> None:
+        if not self.cfg.get("allow_fan_stop", False):
+            return
+        self.slider.setValue(0)
+        self._set_mode("fixed")
         if not self.enabled:
             self.toggle_btn.setChecked(True)
             self._on_toggle()
@@ -816,6 +926,7 @@ class FanPilotWindow(QMainWindow):
     def _on_fixed_changed(self, val: int) -> None:
         self.cfg["fixed_duty"] = val
         self.fixed_lbl.setText(f"{val}%")
+        self._update_fixed_note()
         save_settings(self.cfg)
         if self.enabled and self.cfg["mode"] == "fixed":
             self._push_config()
@@ -827,6 +938,8 @@ class FanPilotWindow(QMainWindow):
             "mode": self.cfg["mode"],
             "fixed_duty": self.cfg["fixed_duty"],
             "curve": self.cfg["curve"],
+            "allow_fan_stop": bool(self.cfg.get("allow_fan_stop", False)),
+            "fan_stop_safety": bool(self.cfg.get("fan_stop_safety", True)),
         })
 
     def _tick(self) -> None:
@@ -855,7 +968,12 @@ class FanPilotWindow(QMainWindow):
         self.editor.set_live(hot, target)
 
         if st.get("ok"):
-            state = f"Active ({target}%)" if st.get("active") else "Auto (EC firmware)"
+            if st.get("safety_override"):
+                state = "Safety override (≥65°C) — EC auto"
+            elif st.get("active"):
+                state = f"Active ({target}%)"
+            else:
+                state = "Auto (EC firmware)"
             self.status_lbl.setText(
                 f"{state} • HealthyTable v{st.get('table_version')} • {st.get('fan_count')} fans"
             )

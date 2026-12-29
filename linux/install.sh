@@ -73,7 +73,8 @@ install -m 644 "$SCRIPT_DIR/fanpilot.desktop" "$DESKTOP_PATH"
 echo "==> Installing and starting fanpilotd.service..."
 install -m 644 "$SCRIPT_DIR/fanpilotd.service" "$UNIT_PATH"
 systemctl daemon-reload
-systemctl enable --now fanpilotd.service
+systemctl enable fanpilotd.service
+systemctl restart fanpilotd.service
 
 echo ""
 echo "FanPilot for Linux installed successfully!"

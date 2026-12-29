@@ -145,8 +145,8 @@ class AsusEC:
         rpm = ((hi << 8) | lo) if (lo is not None and hi is not None) else -1
         return rpm, duty
 
-    def set_all_percent(self, percent: int, reassert_mode: bool = True) -> None:
-        percent = max(MIN_PERCENT, min(100, int(percent)))
+    def set_all_percent(self, percent: int, reassert_mode: bool = True, min_percent: int = MIN_PERCENT) -> None:
+        percent = max(min_percent, min(100, int(percent)))
         duty = round(percent * 255 / 100)
         if reassert_mode:
             # Select -> manual mode -> re-select -> duty (avoids race on EC curve overwrite)
