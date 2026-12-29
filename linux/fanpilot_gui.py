@@ -174,9 +174,12 @@ def load_settings() -> Dict:
         "curve": [dict(p) for p in PRESETS["Balanced"]],
         "fixed_duty": 60,
         "fan_configs": [make_default_fan_config(0), make_default_fan_config(1)],
+        "selected_fan": 0,
         "keep_in_tray": True,
         "allow_fan_stop": False,
         "fan_stop_safety": True,
+        "window_width": 820,
+        "window_height": 680,
     }
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -185,14 +188,43 @@ def load_settings() -> Dict:
             defaults.update(data)
     except Exception:
         pass
+
+    # Normalize critical types so corrupt/partial files never break startup
+    defaults["link_fans"] = bool(defaults.get("link_fans", True))
+    defaults["keep_in_tray"] = bool(defaults.get("keep_in_tray", True))
+    defaults["allow_fan_stop"] = bool(defaults.get("allow_fan_stop", False))
+    defaults["fan_stop_safety"] = bool(defaults.get("fan_stop_safety", True)) if defaults["allow_fan_stop"] else True
+    defaults["mode"] = "fixed" if defaults.get("mode") == "fixed" else "curve"
+    try:
+        defaults["selected_fan"] = max(0, int(defaults.get("selected_fan", 0)))
+    except Exception:
+        defaults["selected_fan"] = 0
+    min_d = 0 if defaults["allow_fan_stop"] else MIN_DUTY
+    try:
+        defaults["fixed_duty"] = max(min_d, min(100, int(defaults.get("fixed_duty", 60))))
+    except Exception:
+        defaults["fixed_duty"] = max(min_d, 60)
+    if not isinstance(defaults.get("curve"), list) or not defaults["curve"]:
+        defaults["curve"] = [dict(p) for p in PRESETS["Balanced"]]
+    if not isinstance(defaults.get("fan_configs"), list) or not defaults["fan_configs"]:
+        defaults["fan_configs"] = [make_default_fan_config(0), make_default_fan_config(1)]
+    try:
+        defaults["window_width"] = max(760, int(defaults.get("window_width", 820)))
+        defaults["window_height"] = max(640, int(defaults.get("window_height", 680)))
+    except Exception:
+        defaults["window_width"], defaults["window_height"] = 820, 680
     return defaults
 
 
 def save_settings(cfg: Dict) -> None:
     try:
         os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        tmp_path = f"{CONFIG_PATH}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, CONFIG_PATH)
     except Exception:
         pass
 
@@ -601,13 +633,13 @@ class FanPilotWindow(QMainWindow):
         self.quitting = False
         self.last_status: Optional[Dict] = None
         self.fan_count = 2
-        self.selected_fan = 0
+        self.selected_fan = max(0, int(self.cfg.get("selected_fan", 0)))
         self.fan_tab_btns: List[QPushButton] = []
         self.fan_cards: List[StatCard] = []
 
         self.setWindowTitle("FanPilot")
         self.setMinimumSize(760, 640)
-        self.resize(820, 680)
+        self.resize(int(self.cfg.get("window_width", 820)), int(self.cfg.get("window_height", 680)))
 
         logo_path = os.path.join(SCRIPT_DIR, "..", "Assets", "logo.png")
         if os.path.exists(logo_path):
@@ -1147,6 +1179,8 @@ class FanPilotWindow(QMainWindow):
 
     def _select_fan(self, idx: int) -> None:
         self.selected_fan = max(0, min(self.fan_count - 1, idx))
+        self.cfg["selected_fan"] = self.selected_fan
+        save_settings(self.cfg)
         self._load_active_target_ui()
 
     def _on_link_fans_chk(self) -> None:
@@ -1424,7 +1458,14 @@ class FanPilotWindow(QMainWindow):
         self.tray.setIcon(make_temp_tray_icon(cpu, bool(st.get("active"))))
         self.tray.setToolTip(f"FanPilot • CPU {cpu}°C • {rpm_tip} RPM")
 
+    def _save_window_state(self) -> None:
+        self.cfg["window_width"] = max(760, int(self.width()))
+        self.cfg["window_height"] = max(640, int(self.height()))
+        self.cfg["selected_fan"] = self.selected_fan
+        save_settings(self.cfg)
+
     def closeEvent(self, event) -> None:
+        self._save_window_state()
         if not self.quitting and self.tray_chk.isChecked() and self.tray.isVisible():
             event.ignore()
             self.hide()
@@ -1433,6 +1474,7 @@ class FanPilotWindow(QMainWindow):
         event.accept()
 
     def _quit_app(self) -> None:
+        self._save_window_state()
         self.quitting = True
         rpc({"cmd": "release"})
         self.tray.hide()
