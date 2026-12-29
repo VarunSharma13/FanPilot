@@ -149,16 +149,16 @@ class AsusEC:
         if reassert_mode:
             # Select -> manual mode -> re-select -> duty (avoids race on EC curve overwrite)
             self._tx(0xDD, (0x82, 0x32, 0), expect_reply=False)
-            time.sleep(0.005)
+            time.sleep(0.002)
             self._tx(0xDD, (0x82, 0x31, 1), expect_reply=False)
-            time.sleep(0.005)
-        for idx, pct in enumerate(duties[: self.fan_count]):
-            pct = max(min_percent, min(100, int(pct)))
-            duty = round(pct * 255 / 100)
+            time.sleep(0.002)
+        # Send all fan duty writes tightly back-to-back so linked fans ramp as close together as possible
+        clamped = [round(max(min_percent, min(100, int(p))) * 255 / 100) for p in duties[: self.fan_count]]
+        for idx, duty in enumerate(clamped):
             self._tx(0xDD, (0x82, 0x32, idx), expect_reply=False)
-            time.sleep(0.005)
+            time.sleep(0.001)
             self._tx(0xDD, (0x82, 0x35, duty), expect_reply=False)
-            time.sleep(0.005)
+        time.sleep(0.005)
 
     def set_all_percent(self, percent: int, reassert_mode: bool = True, min_percent: int = MIN_PERCENT) -> None:
         self.set_fans_percent([percent] * self.fan_count, reassert_mode=reassert_mode, min_percent=min_percent)
